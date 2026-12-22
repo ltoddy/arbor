@@ -8,6 +8,9 @@ license = "MIT"
 readme = "README.md"
 repository = "https://github.com/ltoddy/arbor"
 
+[workspace]
+members = ["xtask"]
+
 [features]
 # 默认关闭；使用 `cargo run --features driver` 启用 UI 自动化驱动，供脚本模拟输入和截图。
 driver = ["gpui-kit/driver"]

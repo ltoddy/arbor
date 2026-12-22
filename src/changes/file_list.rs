@@ -1,24 +1,30 @@
 use std::rc::Rc;
 
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
-use gpui_kit::component::{ActiveTheme as _, IndexPath, StyledExt as _, h_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, h_flex,
+};
 use gpui_kit::{
-    App, Context, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div,
+    App, Context, IntoElement, ParentElement as _, SharedString, Styled as _, WeakEntity, Window,
+    div,
 };
 
+use crate::changes::ChangesView;
 use crate::repository::{ChangeGroup, FileChange, RepositorySnapshot};
 
 #[derive(Default)]
 pub struct FileList {
     repository: Option<Rc<RepositorySnapshot>>,
     staged_count: usize,
+    owner: Option<WeakEntity<ChangesView>>,
 }
 
 impl FileList {
-    pub fn new(repository: Rc<RepositorySnapshot>) -> Self {
+    pub fn new(repository: Rc<RepositorySnapshot>, owner: WeakEntity<ChangesView>) -> Self {
         let staged_count =
             repository.changes().partition_point(|file| file.group() == ChangeGroup::Staged);
-        Self { repository: Some(repository), staged_count }
+        Self { repository: Some(repository), staged_count, owner: Some(owner) }
     }
 
     fn section(&self, ix: usize) -> &[FileChange] {
@@ -35,13 +41,31 @@ impl FileList {
         self.section(ix.section).get(ix.row)
     }
 
+    pub fn file_position(&self, file: &FileChange) -> Option<(usize, usize)> {
+        let files = self.repository.as_ref()?.changes();
+        let position = files.iter().position(|candidate| candidate == file)?;
+        Some((position, files.len()))
+    }
+
+    pub fn index_at(&self, position: usize) -> IndexPath {
+        if position < self.staged_count {
+            IndexPath::new(position)
+        } else {
+            IndexPath::new(position - self.staged_count).section(1)
+        }
+    }
+
     pub fn initial_selection(&self, previous: Option<&FileChange>) -> Option<IndexPath> {
         if let Some(file) = previous {
             let section = usize::from(file.group() == ChangeGroup::Unstaged);
-            if let Some(row) =
-                self.section(section).iter().position(|candidate| candidate.path() == file.path())
-            {
-                return Some(IndexPath::new(row).section(section));
+            for section in [section, 1 - section] {
+                if let Some(row) = self
+                    .section(section)
+                    .iter()
+                    .position(|candidate| candidate.path() == file.path())
+                {
+                    return Some(IndexPath::new(row).section(section));
+                }
             }
         }
         (0..2)
@@ -86,6 +110,33 @@ impl ListDelegate for FileList {
     ) -> Option<Self::Item> {
         let file = self.file(ix)?;
         let id = SharedString::from(format!("{:?}:{:?}", file.group(), file.path()));
+        let inclusion = self.owner.as_ref().map(|owner| {
+            let busy = owner.upgrade().is_none_or(|owner| owner.read(cx).repository_busy());
+            let owner = owner.clone();
+            let file = file.clone();
+            let staged = file.group() == ChangeGroup::Staged;
+            let action = if staged { "Unstage" } else { "Stage" };
+            Checkbox::new(SharedString::from(format!("include:{id}")))
+                .small()
+                .accessibility_label(format!("{action} {}", file.path().display()))
+                .checked(staged)
+                .disabled(busy || !file.is_includable())
+                .on_change(move |_, window, cx| {
+                    let _ =
+                        owner.update(cx, |owner, cx| owner.set_included(file.clone(), window, cx));
+                })
+        });
+        let name = file
+            .path()
+            .file_name()
+            .unwrap_or(file.path().as_os_str())
+            .to_string_lossy()
+            .into_owned();
+        let directory = file
+            .path()
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .map(|path| path.display().to_string());
         Some(
             ListItem::new(id).child(
                 h_flex()
@@ -93,13 +144,22 @@ impl ListDelegate for FileList {
                     .min_w_0()
                     .gap_2()
                     .text_sm()
+                    .children(inclusion)
                     .child(
-                        div()
+                        h_flex()
+                            .gap_2()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .text_ellipsis_start()
-                            .child(file.path().to_string_lossy().into_owned()),
+                            .child(div().min_w_0().truncate().child(name))
+                            .children(directory.map(|dir| {
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_ellipsis_start()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(dir)
+                            })),
                     )
                     .child(
                         div()

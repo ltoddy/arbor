@@ -1,3 +1,6 @@
+mod commands;
+mod history;
+
 use std::path::{self, Path, PathBuf};
 
 use git2::{
@@ -6,6 +9,11 @@ use git2::{
 };
 use gpui_kit::component::diff::{DiffFile, DiffParseError};
 use thiserror::Error;
+
+pub use self::commands::{
+    CommandError, CommitMode, Upstream, commit, push, set_included, upstream, validate_upstream,
+};
+pub use self::history::{CommitDetails, CommitEntry, CommitFile, History, RefEntry, WorktreeEntry};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ChangeGroup {
@@ -56,6 +64,10 @@ impl FileChange {
             Delta::Ignored => "Ignored",
             Delta::Unmodified => "Unmodified",
         }
+    }
+
+    pub fn is_includable(&self) -> bool {
+        !matches!(self.status, Delta::Conflicted | Delta::Unreadable)
     }
 
     pub fn previous_path(&self) -> Option<&Path> {
@@ -152,12 +164,13 @@ impl FileChange {
 pub struct RepositorySnapshot {
     root: PathBuf,
     branch: String,
+    has_commit: bool,
     changes: Vec<FileChange>,
 }
 
 impl RepositorySnapshot {
-    fn new(root: PathBuf, branch: String, changes: Vec<FileChange>) -> Self {
-        Self { root, branch, changes }
+    fn new(root: PathBuf, branch: String, has_commit: bool, changes: Vec<FileChange>) -> Self {
+        Self { root, branch, has_commit, changes }
     }
 
     pub fn root(&self) -> &Path {
@@ -166,6 +179,10 @@ impl RepositorySnapshot {
 
     pub fn branch(&self) -> &str {
         &self.branch
+    }
+
+    pub fn has_commit(&self) -> bool {
+        self.has_commit
     }
 
     pub fn changes(&self) -> &[FileChange] {
@@ -221,7 +238,7 @@ impl RepositorySnapshot {
             );
         }
         changes.sort_unstable_by(|a, b| a.group.cmp(&b.group).then_with(|| a.path.cmp(&b.path)));
-        Ok(Self::new(root, branch, changes))
+        Ok(Self::new(root, branch, head.resolve().is_ok(), changes))
     }
 }
 
