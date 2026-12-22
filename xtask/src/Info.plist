@@ -8,6 +8,8 @@
     <string>Arbor</string>
     <key>CFBundleExecutable</key>
     <string>arbor</string>
+    <key>CFBundleIconFile</key>
+    <string>Arbor</string>
     <key>CFBundleIdentifier</key>
     <string>com.ltoddy.arbor</string>
     <key>CFBundleInfoDictionaryVersion</key>

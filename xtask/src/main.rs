@@ -11,6 +11,7 @@ const BINARY_NAME: &str = "arbor";
 const BUNDLE_NAME: &str = "Arbor";
 const INFO_PLIST: &str = include_str!("Info.plist");
 const LAUNCHER: &str = include_str!("launcher.sh");
+const ICON: &[u8] = include_bytes!("../../assets/Arbor.icns");
 
 fn main() {
     let args = std::env::args().skip(1).collect::<Vec<String>>();
@@ -124,6 +125,9 @@ fn install() {
 
     let plist_path = contents_dir.join("Info.plist");
     fs::write(&plist_path, INFO_PLIST).expect("failed to write Info.plist");
+
+    let icon_path = resources_dir.join("Arbor.icns");
+    fs::write(&icon_path, ICON).expect("failed to write app icon");
 
     let mut codesign = Command::new("codesign");
     codesign.args(["--force", "--sign", "-"]).arg(staged_bundle);

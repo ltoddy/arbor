@@ -1,0 +1,46 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="tile" x1="280" y1="0" x2="744" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#56E593"/>
+      <stop offset="0.45" stop-color="#22C55E"/>
+      <stop offset="1" stop-color="#08915A"/>
+    </linearGradient>
+    <radialGradient id="sheen" cx="0.5" cy="0.08" r="0.9">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="0.55" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ink" x1="512" y1="200" x2="512" y2="850" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#E7FFF2"/>
+    </linearGradient>
+    <linearGradient id="root" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFE066"/>
+      <stop offset="1" stop-color="#FF9F1C"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="170%">
+      <feDropShadow dx="0" dy="22" stdDeviation="26" flood-color="#04382A" flood-opacity="0.28"/>
+    </filter>
+  </defs>
+
+  <rect width="1024" height="1024" rx="232" fill="url(#tile)"/>
+  <rect width="1024" height="1024" rx="232" fill="url(#sheen)"/>
+  <rect x="4" y="4" width="1016" height="1016" rx="229" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="6"/>
+
+  <g filter="url(#shadow)">
+    <g stroke="url(#ink)" stroke-width="60" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M512 812 C498 738 526 692 512 630 C498 550 526 424 512 246"/>
+      <path d="M512 634 C456 620 408 584 376 530 C344 476 300 440 246 390"/>
+      <path d="M512 594 C570 580 616 546 648 492 C680 438 724 374 778 308"/>
+    </g>
+
+    <g fill="#FFFFFF">
+      <circle cx="512" cy="226" r="64"/>
+      <circle cx="246" cy="390" r="60"/>
+      <circle cx="778" cy="308" r="60"/>
+    </g>
+
+    <circle cx="512" cy="840" r="64" fill="url(#root)"/>
+    <ellipse cx="490" cy="816" rx="22" ry="14" fill="#FFF7E0" fill-opacity="0.7"/>
+  </g>
+</svg>
