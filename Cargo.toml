@@ -1,0 +1,27 @@
+[package]
+name = "arbor"
+version = "0.1.0"
+edition = "2024"
+authors = ["ltoddy <taoliu0509@gmail.com>"]
+description = "Explore your Git history, branches, and changes through an intuitive visual interface."
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/ltoddy/arbor"
+
+[features]
+# 默认关闭；使用 `cargo run --features driver` 启用 UI 自动化驱动，供脚本模拟输入和截图。
+driver = ["gpui-kit/driver"]
+
+[dependencies]
+gpui-kit = { version = "1.1", default-features = false, features = ["component", "gpui-fast"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
