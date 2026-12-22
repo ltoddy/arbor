@@ -1,0 +1,420 @@
+use std::path::PathBuf;
+
+use git2::Oid;
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::list::ListEvent;
+use gpui_kit::component::tab::TabBar;
+use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, h_flex, v_flex};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Styled as _, Subscription, Task, Window, div,
+};
+
+use super::components::{note, render_log, render_worktrees};
+use super::events::HistoryEvent;
+use super::list::{DockList, Rows, new_list, select_index};
+use super::logic::ancestors;
+use super::row::{RefKey, Row};
+use crate::i18n;
+use crate::repository::{CommitDetails, CommitFile, History, RefEntry};
+
+#[derive(Default)]
+pub enum Details {
+    #[default]
+    Idle,
+    Loading,
+    Ready(CommitDetails),
+    Failed(String),
+}
+
+impl Details {
+    fn loading() -> Self {
+        Self::Loading
+    }
+
+    fn ready(details: CommitDetails) -> Self {
+        Self::Ready(details)
+    }
+
+    fn failed(error: impl ToString) -> Self {
+        Self::Failed(error.to_string())
+    }
+}
+
+pub struct HistoryView {
+    tab: usize,
+    root: Option<PathBuf>,
+    history: Option<History>,
+    history_error: Option<String>,
+    pub selected_ref: Option<RefKey>,
+    pub selected_commit: Option<Oid>,
+    pub details: Details,
+    pub ref_filter: Entity<InputState>,
+    pub commit_search: Entity<InputState>,
+    pub refs: Rows<Option<RefKey>>,
+    pub commits: Rows<Oid>,
+    pub files: Rows<CommitFile>,
+    pub worktrees: Rows<PathBuf>,
+    history_generation: u64,
+    detail_generation: u64,
+    history_task: Option<Task<()>>,
+    detail_task: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<HistoryEvent> for HistoryView {}
+
+impl HistoryView {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let ref_filter = cx.new(|cx| InputState::new(window, cx).placeholder(i18n::filter_refs()));
+        let commit_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(i18n::search_commits()));
+        let refs: Rows<Option<RefKey>> = new_list(i18n::no_matching_refs(), window, cx);
+        let commits: Rows<Oid> = new_list(i18n::no_commits_yet(), window, cx);
+        let files: Rows<CommitFile> = new_list(i18n::no_changed_files(), window, cx);
+        let worktrees: Rows<PathBuf> = new_list(i18n::no_worktrees(), window, cx);
+        let subscriptions = vec![
+            cx.subscribe_in(&ref_filter, window, |this, _, event, window, cx| match event {
+                InputEvent::Change => this.filter_refs(window, cx),
+                InputEvent::PressEnter { .. } => {
+                    this.refs.update(cx, |list, cx| list.focus(window, cx))
+                },
+                _ => {},
+            }),
+            cx.subscribe_in(&commit_search, window, |this, _, event, window, cx| match event {
+                InputEvent::Change => this.filter_commits(window, cx),
+                InputEvent::PressEnter { .. } => {
+                    this.commits.update(cx, |list, cx| list.focus(window, cx))
+                },
+                _ => {},
+            }),
+            cx.subscribe_in(&refs, window, |this, list, event, window, cx| {
+                if this.history.is_none() {
+                    return;
+                }
+                let selection = match *event {
+                    ListEvent::Select(ix) | ListEvent::Confirm(ix) => {
+                        let Some(row) = list.read(cx).delegate().row(ix) else { return };
+                        row.value.clone()
+                    },
+                    ListEvent::Cancel => None,
+                };
+                if this.selected_ref != selection {
+                    this.selected_ref = selection;
+                    this.filter_commits(window, cx);
+                }
+                if matches!(event, ListEvent::Cancel) {
+                    this.filter_refs(window, cx);
+                }
+            }),
+            cx.subscribe_in(&commits, window, |this, list, event, window, cx| {
+                if this.history.is_none() {
+                    return;
+                }
+                let id = match *event {
+                    ListEvent::Select(ix) | ListEvent::Confirm(ix) => {
+                        list.read(cx).delegate().row(ix).map(|row| row.value)
+                    },
+                    ListEvent::Cancel => None,
+                };
+                this.select_commit(id, window, cx);
+            }),
+            cx.subscribe(&files, |this, list, event, cx| {
+                if let ListEvent::Confirm(ix) = *event
+                    && let Details::Ready(_) = this.details
+                    && let Some(id) = this.selected_commit
+                    && let Some(row) = list.read(cx).delegate().row(ix)
+                {
+                    cx.emit(HistoryEvent::open_diff(id, row.value.clone()));
+                }
+            }),
+            cx.subscribe(&worktrees, |this, list, event, cx| {
+                if this.history.is_none() {
+                    return;
+                }
+                if let ListEvent::Confirm(ix) = *event
+                    && let Some(row) = list.read(cx).delegate().row(ix)
+                {
+                    cx.emit(HistoryEvent::open_worktree(row.value.clone()));
+                }
+                cx.notify();
+            }),
+        ];
+        Self {
+            tab: 0,
+            root: None,
+            history: None,
+            history_error: None,
+            selected_ref: None,
+            selected_commit: None,
+            details: Details::default(),
+            ref_filter,
+            commit_search,
+            refs,
+            commits,
+            files,
+            worktrees,
+            history_generation: 0,
+            detail_generation: 0,
+            history_task: None,
+            detail_task: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub fn load(&mut self, root: PathBuf, window: &Window, cx: &mut Context<Self>) {
+        if self.root.as_ref() != Some(&root) {
+            self.root = Some(root.clone());
+            self.history = None;
+            self.selected_ref = None;
+            self.selected_commit = None;
+            self.details = Details::default();
+            self.detail_task = None;
+            self.detail_generation += 1;
+        }
+        self.history_error = None;
+        self.history_generation += 1;
+        let generation = self.history_generation;
+        let read = cx.background_spawn(async move { History::read(&root) });
+        self.history_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = read.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.history_generation != generation {
+                    return;
+                }
+                this.history_task = None;
+                match result {
+                    Ok(history) => this.install_history(history, window, cx),
+                    Err(error) => this.history_error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn install_history(&mut self, history: History, window: &mut Window, cx: &mut Context<Self>) {
+        let same_root = self.history.is_some();
+        if !same_root {
+            self.ref_filter.update(cx, |input, cx| input.set_value("", window, cx));
+            self.commit_search.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        if self
+            .selected_ref
+            .as_ref()
+            .is_some_and(|key| !history.refs().iter().any(|entry| key.matches(entry)))
+        {
+            self.selected_ref = None;
+        }
+        let refs = std::iter::once(Row::new("all-refs", None, i18n::all_refs()))
+            .chain(history.refs().iter().map(Row::reference))
+            .collect();
+        let commits = history.commits().iter().map(Row::commit).collect();
+        let worktrees = history.worktrees().iter().map(Row::worktree).collect();
+        self.refs.update(cx, |list, _| {
+            *list.delegate_mut() = DockList::new(refs, i18n::no_matching_refs())
+        });
+        self.commits.update(cx, |list, _| {
+            *list.delegate_mut() = DockList::new(commits, i18n::no_commits_yet())
+        });
+        self.worktrees.update(cx, |list, cx| {
+            let previous = if same_root {
+                list.selected_index().and_then(|ix| list.delegate().row(ix)).map(|row| &row.value)
+            } else {
+                None
+            };
+            let delegate = DockList::new(worktrees, i18n::no_worktrees());
+            let ix = previous
+                .and_then(|path| delegate.index_of(path))
+                .or_else(|| self.root.as_ref().and_then(|path| delegate.index_of(path)))
+                .or_else(|| delegate.row(IndexPath::new(0)).map(|_| IndexPath::new(0)));
+            *list.delegate_mut() = delegate;
+            select_index(list, ix, window, cx);
+        });
+        self.history = Some(history);
+        self.filter_refs(window, cx);
+        self.filter_commits(window, cx);
+    }
+
+    fn filter_refs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.ref_filter.read(cx).value().trim().to_lowercase();
+        self.refs.update(cx, |list, cx| {
+            let delegate = list.delegate_mut();
+            delegate.filter(|row| row.search.contains(&query), i18n::no_matching_refs());
+            let ix = delegate.index_of(&self.selected_ref);
+            select_index(list, ix, window, cx);
+        });
+    }
+
+    fn filter_commits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(history) = &self.history else { return };
+        let query = self.commit_search.read(cx).value().trim().to_lowercase();
+        let tip = self.selected_ref.as_ref().and_then(|key| {
+            history.refs().iter().find(|entry| key.matches(entry)).map(RefEntry::id)
+        });
+        let reachable = tip.map(|id| ancestors(history.commits(), id));
+        let empty = if !query.is_empty() {
+            i18n::no_matching_commits()
+        } else if tip.is_some() {
+            i18n::no_loaded_commits()
+        } else {
+            i18n::no_commits_yet()
+        };
+        let selected = self.commits.update(cx, |list, cx| {
+            let delegate = list.delegate_mut();
+            delegate.filter(
+                |row| {
+                    reachable.as_ref().is_none_or(|ids| ids.contains(&row.value))
+                        && row.search.contains(&query)
+                },
+                empty,
+            );
+            let ix = self
+                .selected_commit
+                .and_then(|id| delegate.index_of(&id))
+                .or_else(|| tip.and_then(|id| delegate.index_of(&id)))
+                .or_else(|| delegate.row(IndexPath::new(0)).map(|_| IndexPath::new(0)));
+            let id = ix.and_then(|ix| delegate.row(ix)).map(|row| row.value);
+            select_index(list, ix, window, cx);
+            id
+        });
+        self.select_commit(selected, window, cx);
+        cx.notify();
+    }
+
+    fn select_commit(&mut self, id: Option<Oid>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_commit == id && !matches!(self.details, Details::Failed(_)) {
+            return;
+        }
+        self.selected_commit = id;
+        self.detail_task = None;
+        self.detail_generation += 1;
+        self.details = Details::default();
+        self.files.update(cx, |list, cx| {
+            *list.delegate_mut() = DockList::new(Vec::new(), i18n::no_changed_files());
+            select_index(list, None, window, cx);
+        });
+        if let (Some(id), Some(root)) = (id, self.root.clone()) {
+            self.details = Details::loading();
+            let generation = self.detail_generation;
+            let read = cx.background_spawn(async move { CommitDetails::read(&root, id) });
+            self.detail_task = Some(cx.spawn_in(window, async move |this, cx| {
+                let result = read.await;
+                let _ = this.update_in(cx, |this, _, cx| {
+                    if this.detail_generation != generation {
+                        return;
+                    }
+                    this.detail_task = None;
+                    this.details = match result {
+                        Ok(details) => {
+                            let rows = details.files().iter().map(Row::file).collect();
+                            this.files.update(cx, |list, cx| {
+                                *list.delegate_mut() =
+                                    DockList::new(rows, i18n::no_changed_files());
+                                cx.notify();
+                            });
+                            Details::ready(details)
+                        },
+                        Err(error) => Details::failed(error),
+                    };
+                    cx.notify();
+                });
+            }));
+        }
+        cx.notify();
+    }
+
+    pub fn file_position(&self, id: Oid, file: &CommitFile) -> Option<(usize, usize)> {
+        if self.selected_commit != Some(id) {
+            return None;
+        }
+        let Details::Ready(details) = &self.details else { return None };
+        let files = details.files();
+        let position = files.iter().position(|candidate| candidate == file)?;
+        Some((position, files.len()))
+    }
+
+    pub fn select_file_at(
+        &mut self,
+        id: Oid,
+        position: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selected_commit != Some(id) {
+            return;
+        }
+        let Details::Ready(details) = &self.details else { return };
+        let Some(file) = details.files().get(position).cloned() else { return };
+        self.files.update(cx, |list, cx| {
+            let ix = IndexPath::new(position);
+            list.set_selected_index(Some(ix), window, cx);
+            list.scroll_to_selected_item(window, cx);
+            cx.notify();
+        });
+        cx.emit(HistoryEvent::open_diff(id, file));
+    }
+
+    pub fn selected_worktree<'app>(&self, cx: &'app App) -> Option<&'app PathBuf> {
+        self.history.as_ref()?;
+        let list = self.worktrees.read(cx);
+        let ix = list.selected_index()?;
+        list.delegate().row(ix).map(|row| &row.value)
+    }
+}
+
+impl Render for HistoryView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = if self.history.is_some() {
+            if self.tab == 0 {
+                render_log(self, window, cx)
+            } else {
+                render_worktrees(self, window, cx)
+            }
+        } else if self.history_task.is_some() {
+            note(i18n::reading_history(), cx)
+        } else if self.history_error.is_some() {
+            div()
+        } else {
+            note(i18n::open_history_hint(), cx)
+        };
+        v_flex()
+            .id("history-dock")
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .px_2()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        TabBar::new("history-tabs")
+                            .small()
+                            .pill()
+                            .selected_index(self.tab)
+                            .child(i18n::log())
+                            .child(i18n::worktrees())
+                            .on_click(cx.listener(|this, ix, _, cx| {
+                                this.tab = *ix;
+                                cx.notify();
+                            })),
+                    )
+                    .children((self.history.is_some() && self.history_task.is_some()).then(|| {
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(i18n::refreshing())
+                    })),
+            )
+            .children(self.history_error.as_ref().map(|error| {
+                note(i18n::couldnt_read_history(error), cx).text_color(cx.theme().danger)
+            }))
+            .child(body)
+    }
+}

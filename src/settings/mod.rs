@@ -8,6 +8,7 @@ use gpui_kit::{
 
 use self::store::{Preferences, Store};
 use self::view::SettingsView;
+use crate::i18n;
 
 gpui_kit::actions!(arbor, [OpenSettings]);
 
@@ -56,6 +57,8 @@ pub fn init(cx: &mut App) {
 }
 
 fn apply(cx: &mut App) {
+    let language = cx.global::<Settings>().active_preferences().language();
+    language.activate();
     let appearance = cx.global::<Settings>().active_preferences().appearance().native();
     cx.set_window_appearance(appearance);
     update_theme_mode(appearance.unwrap_or_else(|| cx.window_appearance()), cx);
@@ -121,7 +124,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
         let save = view.clone();
         let cancel = view.clone();
         dialog
-            .title("Settings")
+            .title(i18n::settings_title())
             .centered()
             .overlay_closable(false)
             .close_button(false)
@@ -155,8 +158,10 @@ fn discard_preview(cx: &mut App) {
     }
 }
 
-fn commit(preferences: Preferences, cx: &mut App) {
+pub fn commit(preferences: Preferences, cx: &mut App) -> bool {
     let settings = cx.global_mut::<Settings>();
+    let language = preferences.language();
+    let language_changed = settings.preferences.language() != language;
     let changed = settings.active_preferences() != &preferences;
     settings.preferences = preferences;
     settings.preview = None;
@@ -164,4 +169,8 @@ fn commit(preferences: Preferences, cx: &mut App) {
     if changed {
         apply(cx);
     }
+    if language_changed {
+        i18n::apply(language, cx);
+    }
+    language_changed
 }

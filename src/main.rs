@@ -1,4 +1,5 @@
 mod changes;
+mod i18n;
 mod repository;
 mod settings;
 
@@ -35,20 +36,20 @@ fn new_window_options(cx: &App) -> WindowOptions {
 }
 
 #[cfg(target_os = "macos")]
-fn setup_app_menu(cx: &mut App) {
+pub fn setup_app_menu(cx: &mut App) {
     use gpui_kit::{Menu, MenuItem};
 
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.bind_keys([KeyBinding::new("cmd-q", Quit::new(), None)]);
     cx.set_menus([
         Menu::new("Arbor").items([
-            MenuItem::action("Settings…", OpenSettings::new()),
+            MenuItem::action(crate::i18n::menu_settings(), OpenSettings::new()),
             MenuItem::separator(),
-            MenuItem::action("Quit Arbor", Quit::new()),
+            MenuItem::action(crate::i18n::quit_arbor(), Quit::new()),
         ]),
-        Menu::new("File").items([
-            MenuItem::action("Open Repository…", OpenRepository::new()),
-            MenuItem::action("Refresh Changes", RefreshChanges::new()),
+        Menu::new(crate::i18n::menu_file()).items([
+            MenuItem::action(crate::i18n::open_repository_menu(), OpenRepository::new()),
+            MenuItem::action(crate::i18n::refresh_changes_menu(), RefreshChanges::new()),
         ]),
     ]);
 }
@@ -61,7 +62,7 @@ fn main() -> ExitCode {
             eprintln!("arbor: missing repository path");
             return ExitCode::FAILURE;
         };
-        return match check_worktree(&PathBuf::from(path)) {
+        return match check_worktree(PathBuf::from(path)) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("arbor: {error}");

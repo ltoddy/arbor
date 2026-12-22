@@ -11,6 +11,7 @@ use gpui_kit::{
 };
 
 use crate::changes::ChangesView;
+use crate::i18n;
 use crate::repository::{ChangeGroup, FileChange, RepositorySnapshot};
 
 #[derive(Default)]
@@ -91,7 +92,7 @@ impl ListDelegate for FileList {
         _: &mut Window,
         cx: &mut Context<ListState<Self>>,
     ) -> Option<impl IntoElement> {
-        let label = if section == 0 { "Staged" } else { "Unstaged" };
+        let label = if section == 0 { i18n::staged() } else { i18n::unstaged() };
         Some(
             h_flex().h_8().px_3().gap_2().text_sm().font_semibold().child(label).child(
                 div()
@@ -115,7 +116,7 @@ impl ListDelegate for FileList {
             let owner = owner.clone();
             let file = file.clone();
             let staged = file.group() == ChangeGroup::Staged;
-            let action = if staged { "Unstage" } else { "Stage" };
+            let action = if staged { i18n::unstage() } else { i18n::stage() };
             Checkbox::new(SharedString::from(format!("include:{id}")))
                 .small()
                 .accessibility_label(format!("{action} {}", file.path().display()))
@@ -166,7 +167,7 @@ impl ListDelegate for FileList {
                             .flex_shrink_0()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(file.status_label()),
+                            .child(i18n::status(file.status_label())),
                     ),
             ),
         )
@@ -174,8 +175,12 @@ impl ListDelegate for FileList {
 
     fn item_accessibility_label(&self, ix: IndexPath, _: &App) -> Option<SharedString> {
         let file = self.file(ix)?;
-        let group = if file.group() == ChangeGroup::Staged { "Staged" } else { "Unstaged" };
-        Some(format!("{group}: {}, {}", file.path().display(), file.status_label()).into())
+        let group =
+            if file.group() == ChangeGroup::Staged { i18n::staged() } else { i18n::unstaged() };
+        Some(
+            format!("{group}: {}, {}", file.path().display(), i18n::status(file.status_label()))
+                .into(),
+        )
     }
 
     fn set_selected_index(

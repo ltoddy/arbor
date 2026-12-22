@@ -1,14 +1,11 @@
 use std::path::{Path, PathBuf};
 
-use git2::{
-    Commit, Delta, Diff, DiffDelta, DiffFindOptions, DiffOptions, ErrorCode, Oid, Patch,
-    Repository, Sort,
-};
+use git2::{Commit, Delta, DiffDelta, Oid, Patch, Repository};
 use gpui_kit::component::diff::DiffFile;
 
-use crate::repository::{RepositoryError, delta_path, discover_worktree};
-
-const HISTORY_LIMIT: usize = 500;
+use crate::repository::history::detail::{commit_author, commit_diff, decode_patch_path_bytes};
+use crate::repository::history::read::{read_commits_and_refs, read_worktrees};
+use crate::repository::{BranchKind, RepositoryError, delta_path, discover_worktree};
 
 #[derive(Clone, Debug)]
 pub struct History {
@@ -18,7 +15,7 @@ pub struct History {
 }
 
 impl History {
-    pub fn read(root: &Path) -> Result<Self, RepositoryError> {
+    pub fn read(root: impl AsRef<Path>) -> Result<Self, RepositoryError> {
         let (repository, root) = discover_worktree(root)?;
         let (commits, refs) = read_commits_and_refs(&repository)
             .map_err(|source| RepositoryError::git("read history", &root, source))?;
@@ -50,7 +47,7 @@ pub struct CommitEntry {
 }
 
 impl CommitEntry {
-    fn from_commit(commit: &Commit<'_>) -> Self {
+    pub fn from_commit(commit: &Commit<'_>) -> Self {
         Self {
             id: commit.id(),
             summary: String::from_utf8_lossy(commit.summary_bytes().unwrap_or_default())
@@ -90,7 +87,7 @@ pub struct RefEntry {
 }
 
 impl RefEntry {
-    fn new(name: &[u8], id: Oid, kind: &'static str) -> Self {
+    pub fn new(name: &[u8], id: Oid, kind: &'static str) -> Self {
         Self { name: String::from_utf8_lossy(name).into_owned(), id, kind }
     }
 
@@ -107,72 +104,18 @@ impl RefEntry {
     }
 }
 
-fn read_commits_and_refs(
-    repository: &Repository,
-) -> Result<(Vec<CommitEntry>, Vec<RefEntry>), git2::Error> {
-    let mut walk = repository.revwalk()?;
-    walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
-    let mut refs = Vec::new();
-    match repository.head() {
-        Ok(head) => {
-            let id = head.peel_to_commit()?.id();
-            walk.push(id)?;
-            refs.push(RefEntry::new(b"HEAD", id, "HEAD"));
-        },
-        Err(error) if matches!(error.code(), ErrorCode::UnbornBranch | ErrorCode::NotFound) => {},
-        Err(error) => return Err(error),
-    }
-    for reference in repository.references()? {
-        let reference = reference?;
-        let Ok(commit) = reference.peel_to_commit() else {
-            continue;
-        };
-        let id = commit.id();
-        walk.push(id)?;
-        let name = reference.name_bytes();
-        for (prefix, kind) in [
-            (b"refs/heads/".as_slice(), "Local"),
-            (b"refs/remotes/", "Remote"),
-            (b"refs/tags/", "Tags"),
-        ] {
-            if let Some(name) = name.strip_prefix(prefix) {
-                refs.push(RefEntry::new(name, id, kind));
-                break;
-            }
-        }
-    }
-    refs.sort_unstable_by(|a, b| (a.kind(), a.name(), a.id()).cmp(&(b.kind(), b.name(), b.id())));
-    let commits = walk
-        .take(HISTORY_LIMIT)
-        .map(|id| {
-            let commit = repository.find_commit(id?)?;
-            Ok(CommitEntry::from_commit(&commit))
-        })
-        .collect::<Result<Vec<_>, git2::Error>>()?;
-    Ok((commits, refs))
-}
-
 #[derive(Clone, Debug)]
 pub struct WorktreeEntry {
     path: PathBuf,
-    branch: String,
+    branch: BranchKind,
 }
 
 impl WorktreeEntry {
-    fn from_repository(repository: &Repository) -> Option<Self> {
+    pub fn from_repository(repository: &Repository) -> Option<Self> {
         let path = repository.workdir()?.to_owned();
         let branch = match repository.find_reference("HEAD") {
-            Ok(head) => match head.symbolic_target_bytes() {
-                Some(target) => {
-                    String::from_utf8_lossy(target.strip_prefix(b"refs/heads/").unwrap_or(target))
-                        .into_owned()
-                },
-                None => head.target().map_or_else(
-                    || "Detached HEAD".to_owned(),
-                    |id| format!("Detached at {id:.7}"),
-                ),
-            },
-            Err(_) => "Unknown HEAD".to_owned(),
+            Ok(head) => BranchKind::from_head(&head),
+            Err(_) => BranchKind::Unknown,
         };
         Some(Self { path, branch })
     }
@@ -181,54 +124,9 @@ impl WorktreeEntry {
         &self.path
     }
 
-    pub fn branch(&self) -> &str {
+    pub fn branch(&self) -> &BranchKind {
         &self.branch
     }
-}
-
-fn read_worktrees(repository: &Repository) -> Result<Vec<WorktreeEntry>, git2::Error> {
-    let primary = if repository.is_worktree() {
-        Repository::open(repository.commondir())
-            .ok()
-            .as_ref()
-            .and_then(WorktreeEntry::from_repository)
-    } else {
-        WorktreeEntry::from_repository(repository)
-    };
-
-    let names = repository.worktrees()?;
-    let mut linked = Vec::with_capacity(names.len());
-    for name in names.iter_bytes() {
-        if let Some(entry) =
-            open_linked_worktree(repository, name).as_ref().and_then(WorktreeEntry::from_repository)
-        {
-            linked.push(entry);
-        }
-    }
-    linked.sort_unstable_by(|a, b| a.path().cmp(b.path()));
-    linked.dedup_by(|a, b| a.path() == b.path());
-    Ok(primary.into_iter().chain(linked).collect())
-}
-
-fn open_linked_worktree(repository: &Repository, name: &[u8]) -> Option<Repository> {
-    if let Ok(name) = str::from_utf8(name) {
-        let worktree = repository.find_worktree(name).ok()?;
-        let linked = Repository::open_from_worktree(&worktree).ok()?;
-        return linked.is_worktree().then_some(linked);
-    }
-
-    #[cfg(unix)]
-    {
-        use std::ffi::OsStr;
-        use std::os::unix::ffi::OsStrExt;
-
-        let admin = repository.commondir().join("worktrees").join(OsStr::from_bytes(name));
-        let registered = Repository::open(admin).ok()?;
-        let linked = Repository::open(registered.workdir()?).ok()?;
-        (linked.path() == registered.path()).then_some(linked)
-    }
-    #[cfg(not(unix))]
-    None
 }
 
 #[derive(Clone, Debug)]
@@ -240,7 +138,7 @@ pub struct CommitDetails {
 }
 
 impl CommitDetails {
-    pub fn read(root: &Path, id: Oid) -> Result<Self, RepositoryError> {
+    pub fn read(root: impl AsRef<Path>, id: Oid) -> Result<Self, RepositoryError> {
         let (repository, root) = discover_worktree(root)?;
         let commit = repository
             .find_commit(id)
@@ -314,7 +212,11 @@ impl CommitFile {
         }
     }
 
-    pub fn read_diff(&self, root: &Path, id: Oid) -> Result<Vec<DiffFile>, RepositoryError> {
+    pub fn read_diff(
+        &self,
+        root: impl AsRef<Path>,
+        id: Oid,
+    ) -> Result<Vec<DiffFile>, RepositoryError> {
         let (repository, root) = discover_worktree(root)?;
         let file = root.join(self.path());
         let commit = repository
@@ -353,58 +255,4 @@ impl CommitFile {
         DiffFile::parse(&String::from_utf8_lossy(bytes))
             .map_err(|source| RepositoryError::patch(&file, source))
     }
-}
-
-fn commit_author(commit: &Commit<'_>) -> String {
-    String::from_utf8_lossy(commit.author().name_bytes()).into_owned()
-}
-
-fn commit_diff<'repo>(
-    repository: &'repo Repository,
-    commit: &Commit<'repo>,
-    file: Option<&CommitFile>,
-) -> Result<Diff<'repo>, git2::Error> {
-    let tree = commit.tree()?;
-    let parent_tree =
-        if commit.parent_count() == 0 { None } else { Some(commit.parent(0)?.tree()?) };
-    let mut options = DiffOptions::new();
-    options.include_typechange(true).old_prefix("a/")?.new_prefix("b/")?;
-    if let Some(file) = file {
-        options.disable_pathspec_match(true).pathspec(file.path())?;
-        if let Some(previous) = file.previous_path() {
-            options.pathspec(previous)?;
-        }
-    }
-    let mut diff =
-        repository.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), Some(&mut options))?;
-    if file.is_none_or(|file| file.previous_path().is_some()) {
-        let mut find = DiffFindOptions::new();
-        diff.find_similar(Some(find.renames(true)))?;
-    }
-    Ok(diff)
-}
-
-fn decode_patch_path_bytes(patch: &[u8]) -> Vec<u8> {
-    let header_end =
-        patch.windows(4).position(|bytes| bytes == b"\n@@ ").map_or(patch.len(), |ix| ix + 1);
-    let (mut header, hunks) = patch.split_at(header_end);
-    let mut decoded = Vec::with_capacity(patch.len());
-    while let Some((&byte, rest)) = header.split_first() {
-        header = rest;
-        if byte == b'\\' {
-            if let [a @ b'2'..=b'3', b @ b'0'..=b'7', c @ b'0'..=b'7', tail @ ..] = rest {
-                decoded.push((*a - b'0') * 64 + (*b - b'0') * 8 + (*c - b'0'));
-                header = tail;
-                continue;
-            }
-            if let Some((&escaped, tail)) = rest.split_first() {
-                decoded.extend([byte, escaped]);
-                header = tail;
-                continue;
-            }
-        }
-        decoded.push(byte);
-    }
-    decoded.extend_from_slice(hunks);
-    decoded
 }

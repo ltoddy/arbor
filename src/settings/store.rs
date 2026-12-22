@@ -6,6 +6,8 @@ use gpui_kit::WindowAppearance;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::i18n::Language;
+
 pub const DEFAULT_INTERFACE_SIZE: u8 = 16;
 pub const INTERFACE_SIZES: [u8; 10] = [12, 13, 14, 15, 16, 17, 18, 20, 22, 24];
 pub const DEFAULT_DIFF_SIZE: u8 = 13;
@@ -22,14 +24,6 @@ pub enum Appearance {
 
 impl Appearance {
     pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::System => "System",
-            Self::Light => "Light",
-            Self::Dark => "Dark",
-        }
-    }
 
     pub fn id(self) -> &'static str {
         match self {
@@ -52,6 +46,7 @@ impl Appearance {
 #[serde(default)]
 pub struct Preferences {
     appearance: Appearance,
+    language: Language,
     interface_font: Option<String>,
     interface_font_size: u8,
     diff_font: Option<String>,
@@ -63,6 +58,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self::new(
             Appearance::default(),
+            Language::default(),
             None,
             DEFAULT_INTERFACE_SIZE,
             None,
@@ -75,6 +71,7 @@ impl Default for Preferences {
 impl Preferences {
     pub fn new(
         appearance: Appearance,
+        language: Language,
         interface_font: Option<String>,
         interface_font_size: u8,
         diff_font: Option<String>,
@@ -83,6 +80,7 @@ impl Preferences {
     ) -> Self {
         Self {
             appearance,
+            language,
             interface_font,
             interface_font_size,
             diff_font,
@@ -93,6 +91,10 @@ impl Preferences {
 
     pub fn appearance(&self) -> Appearance {
         self.appearance
+    }
+
+    pub fn language(&self) -> Language {
+        self.language
     }
 
     pub fn interface_font(&self) -> Option<&str> {
@@ -192,11 +194,11 @@ impl StoreError {
         Self::Unavailable
     }
 
-    fn io(path: &Path, source: io::Error) -> Self {
-        Self::Io { path: path.to_owned(), source }
+    fn io(path: impl AsRef<Path>, source: io::Error) -> Self {
+        Self::Io { path: path.as_ref().to_owned(), source }
     }
 
-    fn invalid(path: &Path, source: serde_json::Error) -> Self {
-        Self::Invalid { path: path.to_owned(), source }
+    fn invalid(path: impl AsRef<Path>, source: serde_json::Error) -> Self {
+        Self::Invalid { path: path.as_ref().to_owned(), source }
     }
 }

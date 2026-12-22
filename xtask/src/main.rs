@@ -149,14 +149,16 @@ fn install() {
     println!("Linked {} -> {}", dirs.launcher().display(), launcher_target.display());
 }
 
-fn make_executable(path: &Path) {
+fn make_executable(path: impl AsRef<Path>) {
+    let path = path.as_ref();
     let mut permissions =
         fs::metadata(path).expect("failed to read launcher metadata").permissions();
     permissions.set_mode(0o755);
     fs::set_permissions(path, permissions).expect("failed to set launcher executable permission");
 }
 
-fn run_command(command: &mut Command, label: &str) {
+fn run_command(command: &mut Command, label: impl AsRef<str>) {
+    let label = label.as_ref();
     let status = command.status().expect("failed to spawn command");
     assert!(status.success(), "command `{label}` failed with status {status}");
 }
