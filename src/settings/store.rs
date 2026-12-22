@@ -6,6 +6,8 @@ use gpui_kit::WindowAppearance;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub const DEFAULT_INTERFACE_SIZE: u8 = 16;
+pub const INTERFACE_SIZES: [u8; 10] = [12, 13, 14, 15, 16, 17, 18, 20, 22, 24];
 pub const DEFAULT_DIFF_SIZE: u8 = 13;
 pub const DIFF_SIZES: [u8; 12] = [10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 22, 24];
 
@@ -51,6 +53,7 @@ impl Appearance {
 pub struct Preferences {
     appearance: Appearance,
     interface_font: Option<String>,
+    interface_font_size: u8,
     diff_font: Option<String>,
     diff_font_size: u8,
     wrap_diff_lines: bool,
@@ -58,7 +61,14 @@ pub struct Preferences {
 
 impl Default for Preferences {
     fn default() -> Self {
-        Self::new(Appearance::default(), None, None, DEFAULT_DIFF_SIZE, false)
+        Self::new(
+            Appearance::default(),
+            None,
+            DEFAULT_INTERFACE_SIZE,
+            None,
+            DEFAULT_DIFF_SIZE,
+            false,
+        )
     }
 }
 
@@ -66,11 +76,19 @@ impl Preferences {
     pub fn new(
         appearance: Appearance,
         interface_font: Option<String>,
+        interface_font_size: u8,
         diff_font: Option<String>,
         diff_font_size: u8,
         wrap_diff_lines: bool,
     ) -> Self {
-        Self { appearance, interface_font, diff_font, diff_font_size, wrap_diff_lines }
+        Self {
+            appearance,
+            interface_font,
+            interface_font_size,
+            diff_font,
+            diff_font_size,
+            wrap_diff_lines,
+        }
     }
 
     pub fn appearance(&self) -> Appearance {
@@ -79,6 +97,10 @@ impl Preferences {
 
     pub fn interface_font(&self) -> Option<&str> {
         self.interface_font.as_deref()
+    }
+
+    pub fn interface_font_size(&self) -> u8 {
+        self.interface_font_size
     }
 
     pub fn diff_font(&self) -> Option<&str> {
@@ -115,6 +137,9 @@ impl Store {
         };
         let mut preferences: Preferences =
             serde_json::from_slice(&bytes).map_err(|source| StoreError::invalid(path, source))?;
+        if !INTERFACE_SIZES.contains(&preferences.interface_font_size) {
+            preferences.interface_font_size = DEFAULT_INTERFACE_SIZE;
+        }
         if !DIFF_SIZES.contains(&preferences.diff_font_size) {
             preferences.diff_font_size = DEFAULT_DIFF_SIZE;
         }

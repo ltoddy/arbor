@@ -9,7 +9,10 @@ use gpui_kit::{
     Styled as _, Subscription, Window, div,
 };
 
-use crate::settings::store::{Appearance, DEFAULT_DIFF_SIZE, DIFF_SIZES, Preferences, StoreError};
+use crate::settings::store::{
+    Appearance, DEFAULT_DIFF_SIZE, DEFAULT_INTERFACE_SIZE, DIFF_SIZES, INTERFACE_SIZES,
+    Preferences, StoreError,
+};
 use crate::settings::{Settings, commit, discard_preview, preview};
 
 #[derive(Clone)]
@@ -62,9 +65,10 @@ pub struct SettingsView {
     dialog: Option<DialogId>,
     appearance: Appearance,
     interface_font: Entity<FontSelect>,
+    interface_size: Entity<SelectState<Vec<FontSize>>>,
     diff_font: Entity<FontSelect>,
     diff_size: Entity<SelectState<Vec<FontSize>>>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
     wrap_diff_lines: bool,
     saving: bool,
     message: Option<String>,
@@ -96,6 +100,16 @@ impl SettingsView {
         let diff_font = cx.new(|cx| {
             SelectState::new(SearchableVec::new(choices), Some(diff), window, cx).searchable(true)
         });
+        let interface_size_index =
+            INTERFACE_SIZES.iter().position(|size| *size == preferences.interface_font_size());
+        let interface_size = cx.new(|cx| {
+            SelectState::new(
+                INTERFACE_SIZES.into_iter().map(FontSize::new).collect::<Vec<_>>(),
+                interface_size_index.map(|ix| IndexPath::default().row(ix)),
+                window,
+                cx,
+            )
+        });
         let size = DIFF_SIZES.iter().position(|size| *size == preferences.diff_font_size());
         let diff_size = cx.new(|cx| {
             SelectState::new(
@@ -107,6 +121,7 @@ impl SettingsView {
         });
         let subscriptions = [
             cx.subscribe(&interface_font, |this, _, _: &SelectEvent<_>, cx| this.preview(cx)),
+            cx.subscribe(&interface_size, |this, _, _: &SelectEvent<_>, cx| this.preview(cx)),
             cx.subscribe(&diff_font, |this, _, _: &SelectEvent<_>, cx| this.preview(cx)),
             cx.subscribe(&diff_size, |this, _, _: &SelectEvent<_>, cx| this.preview(cx)),
         ];
@@ -114,6 +129,7 @@ impl SettingsView {
             dialog: None,
             appearance: preferences.appearance(),
             interface_font,
+            interface_size,
             diff_font,
             diff_size,
             _subscriptions: subscriptions,
@@ -135,6 +151,11 @@ impl SettingsView {
         Preferences::new(
             self.appearance,
             self.interface_font.read(cx).selected_value().cloned().flatten(),
+            self.interface_size
+                .read(cx)
+                .selected_value()
+                .copied()
+                .unwrap_or(DEFAULT_INTERFACE_SIZE),
             self.diff_font.read(cx).selected_value().cloned().flatten(),
             self.diff_size.read(cx).selected_value().copied().unwrap_or(DEFAULT_DIFF_SIZE),
             self.wrap_diff_lines,
@@ -201,14 +222,28 @@ impl Render for SettingsView {
                         }
                     })),
             ))
-            .child(field(
-                "Interface font",
-                Select::new(&self.interface_font)
-                    .id("interface-font")
-                    .accessibility_label("Interface font")
-                    .disabled(self.saving)
-                    .w_full(),
-            ))
+            .child(
+                div()
+                    .grid()
+                    .grid_cols(2)
+                    .gap_3()
+                    .child(field(
+                        "Interface font",
+                        Select::new(&self.interface_font)
+                            .id("interface-font")
+                            .accessibility_label("Interface font")
+                            .disabled(self.saving)
+                            .w_full(),
+                    ))
+                    .child(field(
+                        "Interface font size",
+                        Select::new(&self.interface_size)
+                            .id("interface-font-size")
+                            .accessibility_label("Interface font size")
+                            .disabled(self.saving)
+                            .w_full(),
+                    )),
+            )
             .child(
                 div()
                     .grid()

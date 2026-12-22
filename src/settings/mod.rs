@@ -76,9 +76,11 @@ fn apply_fonts(cx: &mut App) {
     };
     let interface = font(preferences.interface_font(), &settings.default_interface);
     let diff = font(preferences.diff_font(), &settings.default_diff);
+    let interface_size = px(f32::from(preferences.interface_font_size()));
     let diff_size = px(f32::from(preferences.diff_font_size()));
     Theme::update(cx, |theme| {
         theme.font_family = interface;
+        theme.font_size = interface_size;
         theme.mono_font_family = diff;
         theme.mono_font_size = diff_size;
     });
