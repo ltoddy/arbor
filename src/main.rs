@@ -1,9 +1,19 @@
-use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::label::Label;
+mod changes;
+mod repository;
+mod settings;
+
+use std::env;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
 use gpui_kit::{
-    App, AppContext as _, Context, IntoElement, ParentElement as _, QuitMode, Render, Styled as _,
-    TaskExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions, div, px, size,
+    App, AppContext as _, KeyBinding, QuitMode, TaskExt as _, TitlebarOptions, WindowBounds,
+    WindowOptions, px, size,
 };
+
+use crate::changes::{ChangesView, OpenRepository, RefreshChanges};
+use crate::repository::check_worktree;
+use crate::settings::OpenSettings;
 
 #[cfg(target_os = "macos")]
 gpui_kit::actions!(arbor, [Quit]);
@@ -15,25 +25,10 @@ impl Quit {
     }
 }
 
-struct HelloWorld;
-
-impl Render for HelloWorld {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p_4()
-            .bg(cx.theme().background)
-            .child(Label::new("Hello, world!").text_2xl().text_center())
-    }
-}
-
 fn new_window_options(cx: &App) -> WindowOptions {
     WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, size(px(480.), px(320.)), cx)),
-        window_min_size: Some(size(px(240.), px(160.))),
+        window_bounds: Some(WindowBounds::centered(None, size(px(1120.), px(720.)), cx)),
+        window_min_size: Some(size(px(760.), px(420.))),
         titlebar: Some(TitlebarOptions { title: Some("Arbor".into()), ..Default::default() }),
         ..Default::default()
     }
@@ -41,19 +36,62 @@ fn new_window_options(cx: &App) -> WindowOptions {
 
 #[cfg(target_os = "macos")]
 fn setup_app_menu(cx: &mut App) {
-    use gpui_kit::{KeyBinding, Menu, MenuItem};
+    use gpui_kit::{Menu, MenuItem};
 
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.bind_keys([KeyBinding::new("cmd-q", Quit::new(), None)]);
-    cx.set_menus([Menu::new("Arbor").items([MenuItem::action("Quit Arbor", Quit::new())])]);
+    cx.set_menus([
+        Menu::new("Arbor").items([
+            MenuItem::action("Settings…", OpenSettings::new()),
+            MenuItem::separator(),
+            MenuItem::action("Quit Arbor", Quit::new()),
+        ]),
+        Menu::new("File").items([
+            MenuItem::action("Open Repository…", OpenRepository::new()),
+            MenuItem::action("Refresh Changes", RefreshChanges::new()),
+        ]),
+    ]);
 }
 
-fn main() {
-    gpui_kit::application().with_quit_mode(QuitMode::LastWindowClosed).run(|cx| {
-        gpui_kit::init(cx);
-        #[cfg(target_os = "macos")]
-        setup_app_menu(cx);
-        gpui_kit::open_window(new_window_options(cx), cx, |_, cx| cx.new(|_| HelloWorld))
+fn main() -> ExitCode {
+    let mut args = env::args_os().skip(1);
+    let path = args.next();
+    if path.as_deref().is_some_and(|arg| arg == "--check-repository") {
+        let Some(path) = args.next() else {
+            eprintln!("arbor: missing repository path");
+            return ExitCode::FAILURE;
+        };
+        return match check_worktree(&PathBuf::from(path)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("arbor: {error}");
+                ExitCode::FAILURE
+            },
+        };
+    }
+    let path = path.map(PathBuf::from);
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .with_quit_mode(QuitMode::LastWindowClosed)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            settings::init(cx);
+            let (open, refresh, preferences) = if cfg!(target_os = "macos") {
+                ("cmd-o", "cmd-r", "cmd-,")
+            } else {
+                ("ctrl-o", "ctrl-r", "ctrl-,")
+            };
+            cx.bind_keys([
+                KeyBinding::new(open, OpenRepository::new(), None),
+                KeyBinding::new(refresh, RefreshChanges::new(), None),
+                KeyBinding::new(preferences, OpenSettings::new(), None),
+            ]);
+            #[cfg(target_os = "macos")]
+            setup_app_menu(cx);
+            gpui_kit::open_window(new_window_options(cx), cx, move |window, cx| {
+                cx.new(|cx| ChangesView::new(path, window, cx))
+            })
             .detach_and_log_err(cx);
-    });
+        });
+    ExitCode::SUCCESS
 }
