@@ -5,6 +5,16 @@ use gpui_kit::{
     TaskExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions, div, px, size,
 };
 
+#[cfg(target_os = "macos")]
+gpui_kit::actions!(arbor, [Quit]);
+
+#[cfg(target_os = "macos")]
+impl Quit {
+    fn new() -> Self {
+        Self
+    }
+}
+
 struct HelloWorld;
 
 impl Render for HelloWorld {
@@ -29,9 +39,20 @@ fn new_window_options(cx: &App) -> WindowOptions {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn setup_app_menu(cx: &mut App) {
+    use gpui_kit::{KeyBinding, Menu, MenuItem};
+
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.bind_keys([KeyBinding::new("cmd-q", Quit::new(), None)]);
+    cx.set_menus([Menu::new("Arbor").items([MenuItem::action("Quit Arbor", Quit::new())])]);
+}
+
 fn main() {
     gpui_kit::application().with_quit_mode(QuitMode::LastWindowClosed).run(|cx| {
         gpui_kit::init(cx);
+        #[cfg(target_os = "macos")]
+        setup_app_menu(cx);
         gpui_kit::open_window(new_window_options(cx), cx, |_, cx| cx.new(|_| HelloWorld))
             .detach_and_log_err(cx);
     });
