@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use git2::Oid;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::diff::{DiffFile, DiffMode, DiffState};
+use gpui_kit::component::diff::{DiffFile, DiffMode, DiffSide, DiffState};
 use gpui_kit::component::list::{List, ListEvent, ListState};
 use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::spinner::Spinner;
@@ -33,8 +33,12 @@ use crate::repository::{
 use crate::settings::{self, OpenSettings};
 
 mod diff_pane;
+#[cfg(all(test, feature = "driver"))]
+mod tests;
 
 use self::diff_pane::PatchStatus;
+
+type PatchReadResult = Result<(Vec<DiffFile>, Option<u64>), RepositoryError>;
 
 pub struct ChangesView {
     repository: Option<Rc<RepositorySnapshot>>,
@@ -55,12 +59,23 @@ pub struct ChangesView {
     _list_subscription: Subscription,
     _appearance_subscription: Subscription,
     picker_task: Option<Task<()>>,
-    repository_task: Option<Task<()>>,
+    repository_read: Option<RepositoryRead>,
     watch_task: Option<Task<()>>,
     patch_task: Option<Task<()>>,
     index_task: Option<Task<()>>,
     repository_error: Option<String>,
     patch_status: PatchStatus,
+}
+
+struct RepositoryRead {
+    _task: Task<()>,
+    automatic: bool,
+}
+
+impl RepositoryRead {
+    fn new(task: Task<()>, automatic: bool) -> Self {
+        Self { _task: task, automatic }
+    }
 }
 
 impl ChangesView {
@@ -126,7 +141,7 @@ impl ChangesView {
                 settings::sync_appearance(window.appearance(), cx);
             }),
             picker_task: None,
-            repository_task: None,
+            repository_read: None,
             watch_task: None,
             patch_task: None,
             index_task: None,
@@ -144,7 +159,11 @@ impl ChangesView {
     }
 
     fn workspace_busy(&self) -> bool {
-        self.picker_task.is_some() || self.repository_task.is_some() || self.index_task.is_some()
+        self.picker_task.is_some() || self.repository_read.is_some() || self.index_task.is_some()
+    }
+
+    fn show_repository_progress(&self) -> bool {
+        self.repository_read.as_ref().is_some_and(|read| !read.automatic)
     }
 
     fn notify_workspace_changed(&self, cx: &mut Context<Self>) {
@@ -259,10 +278,10 @@ impl ChangesView {
             };
             worktree.snapshot().map(|repository| (repository, watch))
         });
-        self.repository_task = Some(cx.spawn_in(window, async move |this, cx| {
+        let task = cx.spawn_in(window, async move |this, cx| {
             let result = read.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.repository_task = None;
+                this.repository_read = None;
                 match result {
                     Ok((repository, watch)) => {
                         if this
@@ -296,7 +315,8 @@ impl ChangesView {
                 }
                 this.notify_workspace_changed(cx);
             });
-        }));
+        });
+        self.repository_read = Some(RepositoryRead::new(task, automatic));
         self.notify_workspace_changed(cx);
     }
 
@@ -342,33 +362,36 @@ impl ChangesView {
         if changes.is_none_or(WatchChanges::affects_history) {
             self.history.update(cx, |history, cx| history.load(repository.root(), window, cx));
         }
-        let selected = if changes.is_some() && self.repository.as_deref() == Some(&repository) {
-            self.selected.clone()
-        } else {
-            self.install_file_list(repository, same_repository, window, cx)
-        };
+        let (selection_changed, same_file) =
+            if changes.is_some() && self.repository.as_deref() == Some(&repository) {
+                (false, true)
+            } else {
+                let selected = self.install_file_list(repository, same_repository, window, cx);
+                let changed = selected != self.selected;
+                let same_file = same_worktree_file(self.selected.as_ref(), selected.as_ref());
+                self.selected = selected;
+                (changed, same_file)
+            };
         if same_repository && self.historical_diff.is_some() {
-            self.selected = selected;
-            return;
-        }
-        if same_repository && self.selected == selected {
-            if selected
-                .as_ref()
-                .is_some_and(|file| changes.is_none_or(|changes| changes.affects_diff(file)))
-            {
-                self.reload_selected_patch(cx);
-            }
             return;
         }
         self.historical_diff = None;
-        self.selected = selected;
-        self.patch_task = None;
-        if self.selected.is_some() {
-            self.patch_status = PatchStatus::Loading;
+        let Some(file) = &self.selected else {
+            if !same_repository || selection_changed {
+                self.patch_task = None;
+                self.patch_status = PatchStatus::default();
+                self.diff.update(cx, |state, cx| state.set_files([], cx));
+            }
+            return;
+        };
+        if !same_repository || !same_file {
+            self.patch_status = PatchStatus::loading();
+        }
+        if !same_repository
+            || selection_changed
+            || changes.is_none_or(|event| event.affects_diff(file))
+        {
             self.reload_selected_patch(cx);
-        } else {
-            self.patch_status = PatchStatus::default();
-            self.diff.update(cx, |state, cx| state.set_files([], cx));
         }
     }
 
@@ -405,7 +428,7 @@ impl ChangesView {
         }
         self.historical_diff = None;
         self.selected = Some(file);
-        self.patch_status = PatchStatus::Loading;
+        self.patch_status = PatchStatus::loading();
         self.reload_selected_patch(cx);
     }
 
@@ -413,7 +436,11 @@ impl ChangesView {
         let (Some(repository), Some(file)) = (&self.repository, &self.selected) else { return };
         let root = repository.root().to_owned();
         let file = file.clone();
-        let read = cx.background_spawn(async move { Worktree::open(&root)?.change_diff(&file) });
+        let read = cx.background_spawn(async move {
+            Worktree::open(&root)?
+                .change_diff(&file)
+                .map(|(files, fingerprint)| (files, Some(fingerprint)))
+        });
         self.load_patch(read, cx);
     }
 
@@ -421,34 +448,52 @@ impl ChangesView {
         let Some(repository) = &self.repository else { return };
         let root = repository.root().to_owned();
         self.historical_diff = Some((id, file.clone()));
-        self.patch_status = PatchStatus::Loading;
-        let read =
-            cx.background_spawn(
-                async move { Worktree::discover(&root)?.commit_file_diff(id, &file) },
-            );
+        self.patch_status = PatchStatus::loading();
+        let read = cx.background_spawn(async move {
+            Worktree::discover(&root)?.commit_file_diff(id, &file).map(|files| (files, None))
+        });
         self.load_patch(read, cx);
     }
 
-    fn load_patch(
-        &mut self,
-        read: Task<Result<Vec<DiffFile>, RepositoryError>>,
-        cx: &mut Context<Self>,
-    ) {
+    fn load_patch(&mut self, read: Task<PatchReadResult>, cx: &mut Context<Self>) {
         self.patch_task = Some(cx.spawn(async move |this, cx| {
             let result = read.await;
             let _ = this.update(cx, |this, cx| {
                 this.patch_task = None;
-                this.patch_status = match result {
-                    Ok(files) if !files.is_empty() => {
-                        this.diff.update(cx, |state, cx| state.set_files(files, cx));
-                        PatchStatus::Ready
-                    },
-                    Ok(_) => PatchStatus::Unavailable,
-                    Err(error) => PatchStatus::error(error),
-                };
-                cx.notify();
+                this.install_patch(result, cx);
             });
         }));
+        if self.patch_status.is_loading() {
+            cx.notify();
+        }
+    }
+
+    fn install_patch(&mut self, result: PatchReadResult, cx: &mut Context<Self>) {
+        self.patch_status = match result {
+            Ok((files, fingerprint)) if !files.is_empty() => {
+                let preserve_viewport = self.patch_status.is_ready();
+                if fingerprint.is_some() && self.patch_status.fingerprint() == fingerprint {
+                    return;
+                }
+                self.diff.update(cx, |state, cx| {
+                    let anchors = if preserve_viewport {
+                        [DiffSide::Modified, DiffSide::Original]
+                            .map(|side| state.top_visible_line(side))
+                    } else {
+                        [None, None]
+                    };
+                    state.set_files(files, cx);
+                    if let Some(anchor) =
+                        anchors.into_iter().flatten().find(|line| state.has_line(line))
+                    {
+                        state.scroll_to_line(anchor, cx);
+                    }
+                });
+                self.patch_status.ready(fingerprint)
+            },
+            Ok(_) => PatchStatus::unavailable(),
+            Err(error) => PatchStatus::error(error),
+        };
         cx.notify();
     }
 
@@ -598,7 +643,7 @@ impl ChangesView {
             );
         }
         bar.child(div().flex_1())
-            .children(self.repository_task.is_some().then(Spinner::new))
+            .children(self.show_repository_progress().then(Spinner::new))
             .child(
                 Button::new("refresh-changes")
                     .small()
@@ -633,12 +678,18 @@ impl ChangesView {
     }
 }
 
+fn same_worktree_file(previous: Option<&FileChange>, next: Option<&FileChange>) -> bool {
+    previous.zip(next).is_some_and(|(previous, next)| {
+        previous.path() == next.path() && previous.group() == next.group()
+    })
+}
+
 impl Render for ChangesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let unit = window.rem_size();
         let available_height = window.viewport_size().height;
         let history_height = (available_height * 0.32).max(unit * 9.);
-        let diff = div().size_full().min_h_0().min_w_0().child(self.diff_panel(cx));
+        let diff = div().size_full().min_h_0().min_w_0().child(self.diff_panel(window, cx));
         let editor = v_resizable("diff-and-git-dock")
             .child(resizable_panel().size_range(unit * 10. ..gpui_kit::Pixels::MAX).child(diff))
             .child(

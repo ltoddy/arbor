@@ -1,4 +1,5 @@
 use std::fmt::Display;
+use std::mem;
 
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::diff::{
@@ -11,7 +12,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, div,
+    StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 
 use crate::changes::path::diff_path;
@@ -24,19 +25,60 @@ pub enum PatchStatus {
     #[default]
     Empty,
     Loading,
-    Ready,
+    Ready {
+        fingerprint: Option<u64>,
+        needs_layout_frame: bool,
+    },
     Unavailable,
     Error(SharedString),
 }
 
 impl PatchStatus {
+    pub fn loading() -> Self {
+        Self::Loading
+    }
+
+    pub fn ready(&self, fingerprint: Option<u64>) -> Self {
+        let needs_layout_frame = match self {
+            Self::Ready { needs_layout_frame, .. } => *needs_layout_frame,
+            _ => true,
+        };
+        Self::Ready { fingerprint, needs_layout_frame }
+    }
+
+    pub fn take_layout_frame(&mut self) -> bool {
+        match self {
+            Self::Ready { needs_layout_frame, .. } => mem::take(needs_layout_frame),
+            _ => false,
+        }
+    }
+
+    pub fn unavailable() -> Self {
+        Self::Unavailable
+    }
+
+    pub fn is_loading(&self) -> bool {
+        matches!(self, Self::Loading)
+    }
+
+    pub fn is_ready(&self) -> bool {
+        matches!(self, Self::Ready { .. })
+    }
+
+    pub fn fingerprint(&self) -> Option<u64> {
+        match self {
+            Self::Ready { fingerprint, .. } => *fingerprint,
+            _ => None,
+        }
+    }
+
     pub fn error(error: impl Display) -> Self {
         Self::Error(error.to_string().into())
     }
 }
 
 impl ChangesView {
-    pub fn diff_panel(&self, cx: &Context<Self>) -> Div {
+    pub fn diff_panel(&mut self, window: &Window, cx: &Context<Self>) -> Div {
         let panel = v_flex().size_full().min_w_0().min_h_0();
         let selection: Option<(SharedString, SharedString, SharedString)> =
             if let Some((id, file)) = &self.historical_diff {
@@ -56,7 +98,7 @@ impl ChangesView {
                 })
             };
         let Some((path, original, modified)) = selection else {
-            let (title, message) = if self.repository_task.is_some() {
+            let (title, message) = if self.show_repository_progress() {
                 (i18n::reading_repository(), "")
             } else if self.repository.is_some() {
                 (i18n::no_changes_to_review(), i18n::no_changes_hint())
@@ -65,8 +107,14 @@ impl ChangesView {
             };
             return panel.child(message_panel(title, message, cx));
         };
+        if self.patch_status.take_layout_frame() {
+            let view = cx.weak_entity();
+            window.on_next_frame(move |_, cx| {
+                let _ = view.update(cx, |_, cx| cx.notify());
+            });
+        }
         let body = match &self.patch_status {
-            PatchStatus::Ready => {
+            PatchStatus::Ready { .. } => {
                 let text_patch = self
                     .diff
                     .read(cx)
@@ -136,7 +184,7 @@ impl ChangesView {
         let file_position = self.file_position(cx);
         let state = self.diff.read(cx);
         let mode = state.mode();
-        let navigable = matches!(self.patch_status, PatchStatus::Ready)
+        let navigable = self.patch_status.is_ready()
             && state.files().iter().any(|file| file.additions() > 0 || file.deletions() > 0);
         let differences =
             state.files().iter().map(|file| file.additions() + file.deletions()).sum::<usize>();

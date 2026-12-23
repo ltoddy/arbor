@@ -1,3 +1,4 @@
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 
 use git2::{Delta, Diff, DiffDelta, DiffFindOptions, DiffOptions, ErrorCode, Patch, StatusOptions};
@@ -131,13 +132,17 @@ impl Worktree {
         Ok(RepositorySnapshot::new(self.root.clone(), branch, head.resolve().is_ok(), changes))
     }
 
-    pub fn change_diff(&self, change: &FileChange) -> Result<Vec<DiffFile>, RepositoryError> {
+    pub fn change_diff(
+        &self,
+        change: &FileChange,
+    ) -> Result<(Vec<DiffFile>, u64), RepositoryError> {
         let file = self.root.join(change.path());
         check_diff_status(change.status, &file)?;
         let diff = self
             .diff_change(change)
             .map_err(|source| RepositoryError::git("read diff", &file, source))?;
         let mut files = Vec::new();
+        let mut fingerprint = DefaultHasher::new();
         for (ix, delta) in diff.deltas().enumerate() {
             if delta_path(&delta) != Some(change.path()) {
                 continue;
@@ -160,12 +165,13 @@ impl Worktree {
             let buffer = patch
                 .to_buf()
                 .map_err(|source| RepositoryError::git("format patch", &file, source))?;
+            let patch = String::from_utf8_lossy(&buffer);
+            patch.hash(&mut fingerprint);
             files.extend(
-                DiffFile::parse(&String::from_utf8_lossy(&buffer))
-                    .map_err(|source| RepositoryError::patch(&file, source))?,
+                DiffFile::parse(&patch).map_err(|source| RepositoryError::patch(&file, source))?,
             );
         }
-        Ok(files)
+        Ok((files, fingerprint.finish()))
     }
 
     fn diff_change(&self, change: &FileChange) -> Result<Diff<'_>, git2::Error> {
