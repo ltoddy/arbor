@@ -98,7 +98,7 @@ impl GitWorktree {
             Some(values) => Some(values),
             None => self.config_values(format!("remote.{remote}.url"))?,
         };
-        if !configured_urls.as_deref().is_some_and(|values| nul_records(values).next().is_some()) {
+        if configured_urls.as_deref().is_none_or(|values| nul_records(values).next().is_none()) {
             return Err(CommandError::invalid(format!(
                 "remote '{remote}' has no configured push URL"
             )));
@@ -317,8 +317,8 @@ pub enum CommandError {
 }
 
 impl CommandError {
-    fn io(action: &'static str, path: &Path, source: io::Error) -> Self {
-        Self::Io { action, path: path.to_owned(), source }
+    fn io(action: &'static str, path: impl Into<PathBuf>, source: io::Error) -> Self {
+        Self::Io { action, path: path.into(), source }
     }
 
     fn start_git(action: &'static str, path: &Path, source: io::Error) -> Self {

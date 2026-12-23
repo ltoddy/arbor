@@ -171,13 +171,13 @@ pub struct CommitFile {
 }
 
 impl CommitFile {
-    fn from_delta(delta: DiffDelta<'_>) -> Option<Self> {
+    fn from_delta(delta: &DiffDelta<'_>) -> Option<Self> {
         let status = delta.status();
         let previous_path = match status {
             Delta::Renamed | Delta::Copied => Some(delta.old_file().path()?.to_owned()),
             _ => None,
         };
-        Some(Self { path: delta_path(&delta)?.to_owned(), previous_path, status })
+        Some(Self { path: delta_path(delta)?.to_owned(), previous_path, status })
     }
 
     pub fn path(&self) -> &Path {
@@ -213,7 +213,7 @@ impl Worktree {
         let diff = self
             .commit_diff(&commit, None)
             .map_err(|source| RepositoryError::git("read commit changes", &self.root, source))?;
-        let files = diff.deltas().filter_map(CommitFile::from_delta).collect();
+        let files = diff.deltas().filter_map(|delta| CommitFile::from_delta(&delta)).collect();
         Ok(CommitDetails::from_commit(&commit, files))
     }
 
@@ -222,11 +222,11 @@ impl Worktree {
         id: Oid,
         entry: &CommitFile,
     ) -> Result<Vec<DiffFile>, RepositoryError> {
-        let file = self.root.join(entry.path());
+        let error_path = || self.root.join(entry.path());
         let commit = self.find_commit(id)?;
         let diff = self
             .commit_diff(&commit, Some(entry))
-            .map_err(|source| RepositoryError::git("read commit diff", &file, source))?;
+            .map_err(|source| RepositoryError::git("read commit diff", error_path(), source))?;
         let Some(ix) = diff.deltas().position(|delta| {
             delta.status() == entry.status
                 && delta_path(&delta) == Some(entry.path())
@@ -237,15 +237,16 @@ impl Worktree {
             return Ok(Vec::new());
         };
         let Some(mut patch) = Patch::from_diff(&diff, ix)
-            .map_err(|source| RepositoryError::git("build patch", &file, source))?
+            .map_err(|source| RepositoryError::git("build patch", error_path(), source))?
         else {
             return Ok(Vec::new());
         };
         if entry.status == Delta::Typechange && patch.num_hunks() == 0 {
             return Ok(Vec::new());
         }
-        let buffer =
-            patch.to_buf().map_err(|source| RepositoryError::git("format patch", &file, source))?;
+        let buffer = patch
+            .to_buf()
+            .map_err(|source| RepositoryError::git("format patch", error_path(), source))?;
         let display_bytes;
         let bytes = if entry.path().to_str().is_none()
             || entry.previous_path().is_some_and(|path| path.to_str().is_none())
@@ -256,7 +257,7 @@ impl Worktree {
             &buffer[..]
         };
         DiffFile::parse(&String::from_utf8_lossy(bytes))
-            .map_err(|source| RepositoryError::patch(&file, source))
+            .map_err(|source| RepositoryError::patch(error_path(), source))
     }
 
     fn find_commit(&self, id: Oid) -> Result<Commit<'_>, RepositoryError> {

@@ -20,7 +20,7 @@ use crate::i18n;
 use crate::repository::CommitDetails;
 
 impl HistoryView {
-    pub fn render_log(&self, window: &Window, cx: &Context<Self>) -> Div {
+    pub fn render_log(&self, window: &Window, cx: &App) -> Div {
         let unit = window.rem_size();
         div().flex_1().min_h_0().min_w_0().child(
             h_resizable("history-log-columns")
@@ -52,11 +52,11 @@ impl HistoryView {
         )
     }
 
-    fn render_commits(&self, window: &Window, cx: &Context<Self>) -> Div {
+    fn render_commits(&self, window: &Window, cx: &App) -> Div {
         let scope = self
             .selected_ref
             .as_ref()
-            .map_or_else(|| i18n::all_refs().into(), |key| key.name().clone());
+            .map_or_else(|| SharedString::new_static(i18n::all_refs()), |key| key.name().clone());
         v_flex()
             .size_full()
             .min_w_0()
@@ -87,11 +87,15 @@ impl HistoryView {
             .child(list_panel("history-commits", &self.commits, window, cx))
     }
 
-    fn render_details(&self, window: &Window, cx: &Context<Self>) -> Div {
+    fn render_details(&self, window: &Window, cx: &App) -> Div {
         let panel = div().size_full().min_w_0().min_h_0();
         let details = match &self.details {
-            Details::Idle => return panel.child(note(i18n::select_commit(), cx)),
-            Details::Loading => return panel.child(note(i18n::reading_commit(), cx)),
+            Details::Idle => {
+                return panel.child(note(SharedString::new_static(i18n::select_commit()), cx));
+            },
+            Details::Loading => {
+                return panel.child(note(SharedString::new_static(i18n::reading_commit()), cx));
+            },
             Details::Failed(error) => {
                 return panel.child(
                     note(i18n::couldnt_read_commit(error), cx).text_color(cx.theme().danger),
@@ -116,7 +120,7 @@ impl HistoryView {
         )
     }
 
-    fn render_commit_files(&self, count: usize, window: &Window, cx: &Context<Self>) -> Div {
+    fn render_commit_files(&self, count: usize, window: &Window, cx: &App) -> Div {
         v_flex()
             .size_full()
             .min_w_0()
@@ -141,7 +145,7 @@ impl HistoryView {
             .child(list_panel("history-files", &self.files, window, cx))
     }
 
-    fn render_commit_info(&self, details: &CommitDetails, cx: &Context<Self>) -> impl IntoElement {
+    fn render_commit_info(&self, details: &CommitDetails, cx: &App) -> impl IntoElement {
         let hash =
             SharedString::from(self.selected_commit.map(|id| id.to_string()).unwrap_or_default());
         let message = if details.message().trim().is_empty() {

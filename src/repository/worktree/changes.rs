@@ -52,7 +52,7 @@ pub struct FileChange {
 }
 
 impl FileChange {
-    fn from_delta(group: ChangeGroup, delta: DiffDelta<'_>) -> Option<Self> {
+    fn from_delta(group: ChangeGroup, delta: &DiffDelta<'_>) -> Option<Self> {
         let status = delta.status();
         if matches!(status, Delta::Unmodified | Delta::Ignored) {
             return None;
@@ -61,7 +61,7 @@ impl FileChange {
             Delta::Renamed => Some(delta.old_file().path()?.to_owned()),
             _ => None,
         };
-        Some(Self { path: delta_path(&delta)?.to_owned(), group, status, previous_path })
+        Some(Self { path: delta_path(delta)?.to_owned(), group, status, previous_path })
     }
 
     pub fn path(&self) -> &Path {
@@ -90,7 +90,7 @@ impl FileChange {
 }
 
 impl Worktree {
-    pub fn snapshot(&self) -> Result<RepositorySnapshot, RepositoryError> {
+    pub fn into_snapshot(self) -> Result<RepositorySnapshot, RepositoryError> {
         let head = self
             .repository
             .find_reference("HEAD")
@@ -119,32 +119,33 @@ impl Worktree {
                         .into_iter()
                         .chain(staged)
                         .find(|delta| delta.status() == Delta::Conflicted)
-                        .and_then(|delta| FileChange::from_delta(ChangeGroup::Unstaged, delta)),
+                        .and_then(|delta| FileChange::from_delta(ChangeGroup::Unstaged, &delta)),
                 );
                 continue;
             }
             changes.extend(
-                staged.and_then(|delta| FileChange::from_delta(ChangeGroup::Staged, delta)),
+                staged.and_then(|delta| FileChange::from_delta(ChangeGroup::Staged, &delta)),
             );
             changes.extend(
-                unstaged.and_then(|delta| FileChange::from_delta(ChangeGroup::Unstaged, delta)),
+                unstaged.and_then(|delta| FileChange::from_delta(ChangeGroup::Unstaged, &delta)),
             );
         }
         changes.sort_unstable_by(|a, b| {
             a.group().cmp(&b.group()).then_with(|| a.path().cmp(b.path()))
         });
-        Ok(RepositorySnapshot::new(self.root.clone(), branch, head.resolve().is_ok(), changes))
+        let has_commit = head.resolve().is_ok();
+        Ok(RepositorySnapshot::new(self.root, branch, has_commit, changes))
     }
 
     pub fn change_diff(
         &self,
         change: &FileChange,
     ) -> Result<(Vec<DiffFile>, u64), RepositoryError> {
-        let file = self.root.join(change.path());
-        check_diff_status(change.status, &file)?;
+        let error_path = || self.root.join(change.path());
+        check_diff_status(change.status, error_path)?;
         let diff = self
             .diff_change(change)
-            .map_err(|source| RepositoryError::git("read diff", &file, source))?;
+            .map_err(|source| RepositoryError::git("read diff", error_path(), source))?;
         let mut files = Vec::new();
         let mut fingerprint = DefaultHasher::new();
         for (ix, delta) in diff.deltas().enumerate() {
@@ -152,14 +153,14 @@ impl Worktree {
                 continue;
             }
             let status = delta.status();
-            check_diff_status(status, &file)?;
+            check_diff_status(status, error_path)?;
             if let Some(previous_path) = change.previous_path()
                 && (status != Delta::Renamed || delta.old_file().path() != Some(previous_path))
             {
                 continue;
             }
             let Some(mut patch) = Patch::from_diff(&diff, ix)
-                .map_err(|source| RepositoryError::git("build patch", &file, source))?
+                .map_err(|source| RepositoryError::git("build patch", error_path(), source))?
             else {
                 continue;
             };
@@ -168,11 +169,12 @@ impl Worktree {
             }
             let buffer = patch
                 .to_buf()
-                .map_err(|source| RepositoryError::git("format patch", &file, source))?;
+                .map_err(|source| RepositoryError::git("format patch", error_path(), source))?;
             let patch = String::from_utf8_lossy(&buffer);
             patch.hash(&mut fingerprint);
             files.extend(
-                DiffFile::parse(&patch).map_err(|source| RepositoryError::patch(&file, source))?,
+                DiffFile::parse(&patch)
+                    .map_err(|source| RepositoryError::patch(error_path(), source))?,
             );
         }
         Ok((files, fingerprint.finish()))
@@ -215,10 +217,13 @@ impl Worktree {
     }
 }
 
-fn check_diff_status(status: Delta, file: &Path) -> Result<(), RepositoryError> {
+fn check_diff_status(
+    status: Delta,
+    error_path: impl FnOnce() -> PathBuf,
+) -> Result<(), RepositoryError> {
     match status {
-        Delta::Conflicted => Err(RepositoryError::conflict(file)),
-        Delta::Unreadable => Err(RepositoryError::unreadable(file)),
+        Delta::Conflicted => Err(RepositoryError::conflict(error_path())),
+        Delta::Unreadable => Err(RepositoryError::unreadable(error_path())),
         _ => Ok(()),
     }
 }

@@ -39,7 +39,7 @@ impl GitWorktree {
         if paths.is_empty() {
             return Ok(());
         }
-        let gitlinks = self.check_index_paths(&paths)?;
+        let gitlinks = self.check_index_paths(paths.iter().copied())?;
         match group {
             ChangeGroup::Staged => {
                 for path in &paths {
@@ -63,7 +63,7 @@ impl GitWorktree {
                         Err(error) => {
                             return Err(CommandError::io(
                                 "inspect selected path",
-                                &full_path,
+                                full_path,
                                 error,
                             ));
                         },
@@ -142,10 +142,10 @@ impl GitWorktree {
         Ok(())
     }
 
-    fn check_index_paths(
+    fn check_index_paths<'path>(
         &self,
-        paths: &BTreeSet<&Path>,
-    ) -> Result<BTreeSet<Vec<u8>>, CommandError> {
+        paths: impl IntoIterator<Item = &'path Path>,
+    ) -> Result<BTreeSet<&'path [u8]>, CommandError> {
         let mut selected = BTreeSet::new();
         let mut parents = BTreeSet::new();
         for path in paths {
@@ -161,7 +161,7 @@ impl GitWorktree {
                 return Err(CommandError::invalid("Git returned a malformed index entry"));
             };
             let (status, path) = (&record[..tab], &record[tab + 1..]);
-            if selected.contains(path) {
+            if let Some(&selected_path) = selected.get(path) {
                 if !status.ends_with(b" 0") {
                     return Err(CommandError::invalid(format!(
                         "'{}' has unresolved conflicts",
@@ -169,7 +169,7 @@ impl GitWorktree {
                     )));
                 }
                 if status.starts_with(b"160000 ") {
-                    gitlinks.insert(path.to_vec());
+                    gitlinks.insert(selected_path);
                 }
             } else if parents.contains(path)
                 || path.iter().enumerate().any(|(i, &b)| b == b'/' && selected.contains(&path[..i]))

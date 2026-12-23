@@ -8,7 +8,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Styled as _, Subscription, Task, Window, div, rems,
 };
 
@@ -97,7 +97,7 @@ impl CommitPanel {
         self.repository.as_ref().is_some_and(|repo| repo.has_commit())
     }
 
-    fn is_ready(&self, cx: &Context<Self>) -> bool {
+    fn is_ready(&self, cx: &App) -> bool {
         !self.is_blocked()
             && match self.mode {
                 CommitMode::Create => self.has_staged_changes(),
@@ -115,12 +115,11 @@ impl CommitPanel {
             CommitMode::Create => {
                 self.run_commit(&repository, CommitMode::Create, None, window, cx)
             },
-            CommitMode::Amend => self.confirm_amend(repository, window, cx),
+            CommitMode::Amend => Self::confirm_amend(repository, window, cx),
         }
     }
 
     fn confirm_amend(
-        &mut self,
         repository: Rc<RepositorySnapshot>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -225,8 +224,7 @@ impl CommitPanel {
                 match result {
                     Ok(push_error) => {
                         this.reset(window, cx);
-                        this.error =
-                            push_error.map(|error| i18n::commit_push_failed(error.to_string()));
+                        this.error = push_error.map(i18n::commit_push_failed);
                     },
                     Err(error) => this.error = Some(error.to_string()),
                 }

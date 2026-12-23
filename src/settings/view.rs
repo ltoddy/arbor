@@ -39,9 +39,6 @@ pub struct SettingsView {
 
 impl SettingsView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let settings = cx.global::<Settings>();
-        let preferences = settings.preferences.clone();
-        let message = settings.load_error.as_ref().map(i18n::load_settings_failed);
         let fonts = cx.text_system().all_font_names();
         let choices: Vec<_> = std::iter::once(FontChoice::new(None))
             .chain(
@@ -51,8 +48,18 @@ impl SettingsView {
                     .map(|name| FontChoice::new(Some(name))),
             )
             .collect();
+        let settings = cx.global::<Settings>();
+        let preferences = &settings.preferences;
+        let message = settings.load_error.as_ref().map(i18n::load_settings_failed);
         let interface = font_index(&choices, preferences.interface_font());
         let diff = font_index(&choices, preferences.diff_font());
+        let interface_size_index =
+            INTERFACE_SIZES.iter().position(|size| *size == preferences.interface_font_size());
+        let diff_size_index =
+            DIFF_SIZES.iter().position(|size| *size == preferences.diff_font_size());
+        let appearance = preferences.appearance();
+        let language = preferences.language();
+        let wrap_diff_lines = preferences.wrap_diff_lines();
         let interface_font = cx.new(|cx| {
             SelectState::new(SearchableVec::new(choices.clone()), Some(interface), window, cx)
                 .searchable(true)
@@ -60,8 +67,6 @@ impl SettingsView {
         let diff_font = cx.new(|cx| {
             SelectState::new(SearchableVec::new(choices), Some(diff), window, cx).searchable(true)
         });
-        let interface_size_index =
-            INTERFACE_SIZES.iter().position(|size| *size == preferences.interface_font_size());
         let interface_size = cx.new(|cx| {
             SelectState::new(
                 INTERFACE_SIZES.into_iter().map(FontSize::new).collect::<Vec<_>>(),
@@ -70,11 +75,10 @@ impl SettingsView {
                 cx,
             )
         });
-        let size = DIFF_SIZES.iter().position(|size| *size == preferences.diff_font_size());
         let diff_size = cx.new(|cx| {
             SelectState::new(
                 DIFF_SIZES.into_iter().map(FontSize::new).collect::<Vec<_>>(),
-                size.map(|ix| IndexPath::default().row(ix)),
+                diff_size_index.map(|ix| IndexPath::default().row(ix)),
                 window,
                 cx,
             )
@@ -87,14 +91,14 @@ impl SettingsView {
         ];
         Self {
             dialog: None,
-            appearance: preferences.appearance(),
-            language: preferences.language(),
+            appearance,
+            language,
             interface_font,
             interface_size,
             diff_font,
             diff_size,
             _subscriptions: subscriptions,
-            wrap_diff_lines: preferences.wrap_diff_lines(),
+            wrap_diff_lines,
             saving: false,
             message,
         }
@@ -153,7 +157,7 @@ impl SettingsView {
                         }
                     },
                     Err(error) => {
-                        this.message = Some(i18n::save_settings_failed(error.to_string()));
+                        this.message = Some(i18n::save_settings_failed(error));
                     },
                 }
                 cx.notify();
@@ -189,7 +193,7 @@ impl SettingsView {
                         }
                     },
                     Err(error) => {
-                        this.message = Some(i18n::save_settings_failed(error.to_string()));
+                        this.message = Some(i18n::save_settings_failed(error));
                     },
                 }
                 cx.notify();

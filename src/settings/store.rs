@@ -1,6 +1,5 @@
-use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::{env, fs};
+use std::{env, fs, io};
 
 use gpui_kit::WindowAppearance;
 use serde::{Deserialize, Serialize};
@@ -154,12 +153,7 @@ impl Store {
         let bytes = serde_json::to_vec_pretty(preferences)
             .map_err(|source| StoreError::invalid(path, source))?;
         fs::create_dir_all(directory).map_err(|error| StoreError::io(path, error))?;
-        let mut file = tempfile::NamedTempFile::new_in(directory)
-            .map_err(|error| StoreError::io(path, error))?;
-        file.write_all(&bytes).map_err(|error| StoreError::io(path, error))?;
-        file.as_file().sync_all().map_err(|error| StoreError::io(path, error))?;
-        file.persist(path).map_err(|error| StoreError::io(path, error.error))?;
-        Ok(())
+        fs::write(path, bytes).map_err(|error| StoreError::io(path, error))
     }
 }
 

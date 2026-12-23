@@ -2,7 +2,8 @@ mod list;
 mod panes;
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::fmt::Display;
+use std::path::{Path, PathBuf};
 
 use git2::Oid;
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -12,7 +13,7 @@ use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Task, Window, div,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, div,
 };
 
 use self::list::{DockList, RefKey, Row, Rows, new_list, select_index};
@@ -54,7 +55,7 @@ impl Details {
         Self::Ready(details)
     }
 
-    fn failed(error: impl ToString) -> Self {
+    fn failed(error: &impl Display) -> Self {
         Self::Failed(error.to_string())
     }
 }
@@ -230,7 +231,8 @@ impl HistoryView {
         {
             self.selected_ref = None;
         }
-        let refs = std::iter::once(Row::new("all-refs", None, i18n::all_refs()))
+        let all_refs = SharedString::new_static(i18n::all_refs());
+        let refs = std::iter::once(Row::new("all-refs", None, all_refs))
             .chain(history.refs().iter().map(Row::reference));
         let commits = history.commits().iter().map(Row::commit);
         let worktrees = history.worktrees().iter().map(Row::worktree);
@@ -339,7 +341,7 @@ impl HistoryView {
                             });
                             Details::ready(details)
                         },
-                        Err(error) => Details::failed(error),
+                        Err(error) => Details::failed(&error),
                     };
                     cx.notify();
                 });
@@ -379,11 +381,11 @@ impl HistoryView {
         cx.emit(HistoryEvent::open_diff(id, file));
     }
 
-    fn selected_worktree<'app>(&self, cx: &'app App) -> Option<&'app PathBuf> {
+    fn selected_worktree<'app>(&self, cx: &'app App) -> Option<&'app Path> {
         self.history.as_ref()?;
         let list = self.worktrees.read(cx);
         let ix = list.selected_index()?;
-        list.delegate().row(ix).map(Row::value)
+        list.delegate().row(ix).map(|row| row.value().as_path())
     }
 }
 
@@ -396,11 +398,11 @@ impl Render for HistoryView {
                 render_worktrees(self, window, cx)
             }
         } else if self.history_task.is_some() {
-            note(i18n::reading_history(), cx)
+            note(SharedString::new_static(i18n::reading_history()), cx)
         } else if self.history_error.is_some() {
             div()
         } else {
-            note(i18n::open_history_hint(), cx)
+            note(SharedString::new_static(i18n::open_history_hint()), cx)
         };
         v_flex()
             .id("history-dock")

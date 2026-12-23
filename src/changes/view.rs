@@ -262,14 +262,15 @@ impl ChangesView {
         cx: &mut Context<Self>,
     ) {
         let automatic = changes.is_some();
-        if !automatic {
+        let watching = if automatic {
+            None
+        } else {
             self.repository_error = None;
-        }
-        let watching = self
-            .watch_task
-            .as_ref()
-            .and(self.repository.as_ref())
-            .map(|repo| repo.root().to_owned());
+            self.watch_task
+                .as_ref()
+                .and(self.repository.as_ref())
+                .map(|repo| repo.root().to_owned())
+        };
         let executor = cx.background_executor().clone();
         let read = cx.background_spawn(async move {
             let worktree =
@@ -279,7 +280,7 @@ impl ChangesView {
             } else {
                 worktree.watch(executor).ok()
             };
-            worktree.snapshot().map(|repository| (repository, watch))
+            worktree.into_snapshot().map(|repository| (repository, watch))
         });
         let task = cx.spawn_in(window, async move |this, cx| {
             let result = read.await;
@@ -520,7 +521,7 @@ impl ChangesView {
                 self.patch_status.ready(fingerprint)
             },
             Ok(_) => PatchStatus::unavailable(),
-            Err(error) => PatchStatus::error(error),
+            Err(error) => PatchStatus::error(&error),
         };
         cx.notify();
     }
@@ -567,7 +568,7 @@ impl ChangesView {
         cx.notify();
     }
 
-    fn sidebar(&self, unit: Pixels, cx: &Context<Self>) -> Div {
+    fn sidebar(&self, unit: Pixels, cx: &App) -> Div {
         let count = self.repository.as_ref().map_or(0, |repo| repo.changes().len());
         let sidebar = v_flex()
             .track_focus(&self.sidebar_focus)

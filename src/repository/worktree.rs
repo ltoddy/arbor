@@ -23,20 +23,21 @@ impl Worktree {
     }
 
     pub fn discover(path: impl AsRef<Path>) -> Result<Self, RepositoryError> {
-        let path = absolute_path(path.as_ref())?;
+        let mut path = absolute_path(path)?;
         let repository =
             Repository::open_ext(&path, RepositoryOpenFlags::CROSS_FS, [] as [&Path; 0])
-                .map_err(|source| RepositoryError::discovery(&path, source))?;
+                .map_err(|source| RepositoryError::discovery(std::mem::take(&mut path), source))?;
         let root =
-            repository.workdir().ok_or_else(|| RepositoryError::no_worktree(&path))?.to_owned();
+            repository.workdir().ok_or_else(|| RepositoryError::no_worktree(path))?.to_owned();
         Ok(Self { repository, root })
     }
 
     pub fn open(root: impl AsRef<Path>) -> Result<Self, RepositoryError> {
-        let root = absolute_path(root.as_ref())?;
+        let mut root = absolute_path(root)?;
         let repository =
-            Repository::open_ext(&root, RepositoryOpenFlags::NO_SEARCH, [] as [&Path; 0])
-                .map_err(|source| RepositoryError::git("open repository", &root, source))?;
+            Repository::open_ext(&root, RepositoryOpenFlags::NO_SEARCH, [] as [&Path; 0]).map_err(
+                |source| RepositoryError::git("open repository", std::mem::take(&mut root), source),
+            )?;
         Ok(Self { repository, root })
     }
 }
@@ -72,7 +73,8 @@ impl BranchKind {
     }
 }
 
-fn absolute_path(path: &Path) -> Result<PathBuf, RepositoryError> {
+fn absolute_path(path: impl AsRef<Path>) -> Result<PathBuf, RepositoryError> {
+    let path = path.as_ref();
     std::path::absolute(path).map_err(|source| RepositoryError::absolute(path, source))
 }
 

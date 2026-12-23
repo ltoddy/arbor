@@ -136,7 +136,7 @@ impl<T: 'static> ListDelegate for DockList<T> {
         _: &mut Window,
         cx: &mut Context<ListState<Self>>,
     ) -> impl IntoElement {
-        note(self.empty, cx)
+        note(SharedString::new_static(self.empty), cx)
     }
 
     fn set_selected_index(
@@ -176,7 +176,7 @@ pub struct RefKey {
 
 impl RefKey {
     fn new(entry: &RefEntry) -> Self {
-        Self { name: entry.name().to_owned().into(), kind: entry.kind() }
+        Self { name: SharedString::from(entry.name()), kind: entry.kind() }
     }
 
     pub fn name(&self) -> &SharedString {
@@ -258,12 +258,17 @@ impl Row<Oid> {
         let merge = entry.parents().len() > 1;
         let age = i18n::relative_time(entry.time());
         let kind = if merge { format!(" · {}", i18n::merge()) } else { String::new() };
-        let subject = if entry.summary().is_empty() { i18n::no_subject() } else { entry.summary() };
-        let mut row = Self::new(hash.clone(), id, subject.to_owned())
+        let subject = if entry.summary().is_empty() {
+            SharedString::new_static(i18n::no_subject())
+        } else {
+            SharedString::from(entry.summary())
+        };
+        let short_hash = format!("{hash:.7}");
+        let mut row = Self::new(hash, id, subject)
             .subtitle(format!("{} · {age}{kind}", entry.author()))
-            .trailing(format!("{hash:.7}"));
+            .trailing(short_hash);
         row.search.push(' ');
-        row.search.push_str(&hash);
+        row.search.push_str(&row.key);
         row.is_commit = true;
         row.is_merge = merge;
         row
@@ -273,8 +278,9 @@ impl Row<Oid> {
 impl Row<Option<RefKey>> {
     pub fn reference(entry: &RefEntry) -> Self {
         let key = RefKey::new(entry);
-        Self::new(format!("{}:{}", key.kind, key.name), Some(key), entry.name().to_owned())
-            .trailing(i18n::ref_kind(entry.kind()).to_owned())
+        let title = key.name.clone();
+        Self::new(format!("{}:{}", key.kind, key.name), Some(key), title)
+            .trailing(SharedString::new_static(i18n::ref_kind(entry.kind())))
     }
 }
 
@@ -282,7 +288,7 @@ impl Row<CommitFile> {
     pub fn file(file: &CommitFile) -> Self {
         let path = diff_path(file.path(), file.previous_path());
         Self::new(format!("{:?}:{:?}", file.previous_path(), file.path()), file.clone(), path)
-            .trailing(i18n::status(file.status_label()).to_owned())
+            .trailing(SharedString::new_static(i18n::status(file.status_label())))
     }
 }
 

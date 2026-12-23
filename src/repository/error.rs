@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use git2::ErrorCode;
 use gpui_kit::component::diff::DiffParseError;
@@ -36,36 +36,35 @@ pub enum RepositoryError {
 }
 
 impl RepositoryError {
-    pub fn discovery(path: impl AsRef<Path>, source: git2::Error) -> Self {
-        let path = path.as_ref();
+    pub fn discovery(path: impl Into<PathBuf>, source: git2::Error) -> Self {
         if source.code() == ErrorCode::NotFound {
-            Self::NotRepository(path.to_owned())
+            Self::NotRepository(path.into())
         } else {
             Self::git("discover repository", path, source)
         }
     }
 
-    pub fn absolute(path: impl AsRef<Path>, source: std::io::Error) -> Self {
-        Self::Absolute { path: path.as_ref().to_owned(), source }
+    pub fn absolute(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
+        Self::Absolute { path: path.into(), source }
     }
 
-    pub fn git(action: &'static str, path: impl AsRef<Path>, source: git2::Error) -> Self {
-        Self::Git { action, path: path.as_ref().to_owned(), source }
+    pub fn git(action: &'static str, path: impl Into<PathBuf>, source: git2::Error) -> Self {
+        Self::Git { action, path: path.into(), source }
     }
 
-    pub fn no_worktree(path: impl AsRef<Path>) -> Self {
-        Self::NoWorktree(path.as_ref().to_owned())
+    pub fn no_worktree(path: impl Into<PathBuf>) -> Self {
+        Self::NoWorktree(path.into())
     }
 
-    pub fn conflict(path: impl AsRef<Path>) -> Self {
-        Self::Conflict(path.as_ref().to_owned())
+    pub fn conflict(path: impl Into<PathBuf>) -> Self {
+        Self::Conflict(path.into())
     }
 
-    pub fn unreadable(path: impl AsRef<Path>) -> Self {
-        Self::Unreadable(path.as_ref().to_owned())
+    pub fn unreadable(path: impl Into<PathBuf>) -> Self {
+        Self::Unreadable(path.into())
     }
 
-    pub fn patch(path: impl AsRef<Path>, source: DiffParseError) -> Self {
-        Self::Patch { path: path.as_ref().to_owned(), source }
+    pub fn patch(path: impl Into<PathBuf>, source: DiffParseError) -> Self {
+        Self::Patch { path: path.into(), source }
     }
 }

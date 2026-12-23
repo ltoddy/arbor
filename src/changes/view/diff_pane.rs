@@ -73,7 +73,7 @@ impl PatchStatus {
         }
     }
 
-    pub fn error(error: impl Display) -> Self {
+    pub fn error(error: &impl Display) -> Self {
         Self::Error(error.to_string().into())
     }
 }
@@ -149,7 +149,7 @@ impl ChangesView {
             .child(div().flex_1().min_w_0().min_h_0().child(body))
     }
 
-    fn diff_title(&self, path: impl Into<SharedString>, cx: &Context<Self>) -> Div {
+    fn diff_title(&self, path: impl Into<SharedString>, cx: &App) -> Div {
         let path: SharedString = path.into();
         let source = if self.historical_diff.is_some() { i18n::commit() } else { i18n::changes() };
         h_flex()

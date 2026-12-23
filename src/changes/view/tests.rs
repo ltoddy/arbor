@@ -18,7 +18,7 @@ async fn open_changes_from_snapshot(
 ) -> (AnyWindowHandle, Entity<ChangesView>) {
     let snapshot = Worktree::open(root)
         .expect("open fixture worktree")
-        .snapshot()
+        .into_snapshot()
         .expect("read fixture worktree snapshot");
     cx.update(gpui_kit::init);
     cx.update(move |cx| {
