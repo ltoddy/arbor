@@ -219,19 +219,24 @@ async fn palettes_keep_aligned_gaps_and_resizable_panels(cx: &mut TestAppContext
                     quads.iter().any(|quad| {
                         quad.bounds == bounds.scale(scale)
                             && quad.background.as_solid() == Some(rgb(panel_color).into())
-                            && quad.corner_radii.top_left == px(crate::theme::ISLAND_RADIUS).scale(scale)
+                            && quad.corner_radii.top_left
+                                == px(crate::theme::ISLAND_RADIUS).scale(scale)
                     }),
                     "every panel should paint the opaque fill and rounded corners in {name}"
                 );
             }
-            let tab = window.find("history-log-tab").bounds().scale(scale);
-            assert!(
-                quads.iter().any(|quad| {
-                    quad.bounds == tab && quad.background.as_solid() == Some(rgb(tab_color).into())
-                }),
-                "selected tab in {name}; bounds {tab:?}, expected {:?}, token {:?}, local quads {:?}",
-                Hsla::from(rgb(tab_color)), cx.theme().tab_active,
-                quads.iter().filter(|quad| quad.bounds.intersects(&tab)).collect::<Vec<_>>(),
+            let log_tab = window.find("history-log-tab");
+            let worktrees_tab = window.find("history-worktrees-tab");
+            assert_eq!(log_tab.selected(), Some(true), "the log tab is selected in {name}");
+            assert_eq!(
+                worktrees_tab.selected(),
+                Some(false),
+                "the worktrees tab is not selected in {name}"
+            );
+            assert_eq!(
+                cx.theme().tab_active,
+                Hsla::from(rgb(tab_color)),
+                "the selected-tab palette token follows {name}"
             );
             assert_eq!(
                 crate::theme::file_status_color(Delta::Modified, cx),

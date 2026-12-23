@@ -10,7 +10,7 @@ use crate::repository::error::RepositoryError;
 use crate::repository::worktree::changes::{
     DISPLAY_CONTEXT_LINES, DiffBundle, PATCH_CONTEXT_LINES,
 };
-use crate::repository::worktree::{BranchKind, Worktree, delta_path, status_label};
+use crate::repository::worktree::{BranchKind, LineStats, Worktree, delta_path, status_label};
 
 const HISTORY_LIMIT: usize = 500;
 
@@ -171,16 +171,17 @@ pub struct CommitFile {
     path: PathBuf,
     previous_path: Option<PathBuf>,
     status: Delta,
+    stats: LineStats,
 }
 
 impl CommitFile {
-    fn from_delta(delta: &DiffDelta<'_>) -> Option<Self> {
+    fn from_delta(delta: &DiffDelta<'_>, stats: LineStats) -> Option<Self> {
         let status = delta.status();
         let previous_path = match status {
             Delta::Renamed | Delta::Copied => Some(delta.old_file().path()?.to_owned()),
             _ => None,
         };
-        Some(Self { path: delta_path(delta)?.to_owned(), previous_path, status })
+        Some(Self { path: delta_path(delta)?.to_owned(), previous_path, status, stats })
     }
 
     pub fn path(&self) -> &Path {
@@ -193,6 +194,10 @@ impl CommitFile {
 
     pub fn status(&self) -> Delta {
         self.status
+    }
+
+    pub fn stats(&self) -> LineStats {
+        self.stats
     }
 
     pub fn status_label(&self) -> &'static str {
@@ -216,7 +221,18 @@ impl Worktree {
         let diff = self
             .commit_diff(&commit, None, PATCH_CONTEXT_LINES)
             .map_err(|source| RepositoryError::git("read commit changes", &self.root, source))?;
-        let files = diff.deltas().filter_map(|delta| CommitFile::from_delta(&delta)).collect();
+        let mut files = Vec::new();
+        for (index, delta) in diff.deltas().enumerate() {
+            let stats = Patch::from_diff(&diff, index)
+                .ok()
+                .flatten()
+                .and_then(|patch| patch.line_stats().ok())
+                .map(|(_, additions, deletions)| LineStats::new(additions, deletions))
+                .unwrap_or_default();
+            if let Some(file) = CommitFile::from_delta(&delta, stats) {
+                files.push(file);
+            }
+        }
         Ok(CommitDetails::from_commit(&commit, files))
     }
 

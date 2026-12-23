@@ -291,24 +291,14 @@ impl DiffView {
             .into_any_element()
     }
 
-    pub fn render_selection_status(&self, cx: &App) -> gpui_kit::Div {
-        let location = self.location.as_ref().map_or_else(String::new, |position| {
-            if position.side() == DiffSide::Original {
-                i18n::original_line(position.line())
-            } else {
-                i18n::modified_line(position.line())
-            }
-        });
-        div()
-            .flex_shrink_0()
-            .min_w_0()
-            .px_3()
-            .py_1()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child(i18n::selection_status(self.selected_count, location))
+    pub fn selection_status_text(&self) -> Option<String> {
+        let position = self.location.as_ref()?;
+        let location = if position.side() == DiffSide::Original {
+            i18n::original_line(position.line())
+        } else {
+            i18n::modified_line(position.line())
+        };
+        Some(i18n::selection_status(self.selected_count, location))
     }
 
     pub fn block_selector(&self, cx: &mut Context<Self>) -> AnyElement {

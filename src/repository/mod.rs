@@ -12,6 +12,6 @@ pub use self::diff_patch::{
 pub use self::error::RepositoryError;
 pub use self::worktree::{
     BranchKind, ChangeGroup, CommitDetails, CommitEntry, CommitFile, DiffBundle, FileChange,
-    History, RefEntry, RepositorySnapshot, RepositoryWatch, WatchChanges, Worktree, WorktreeEntry,
-    check_worktree,
+    History, LineStats, RefEntry, RepositorySnapshot, RepositoryWatch, WatchChanges, Worktree,
+    WorktreeEntry, check_worktree, status_letter,
 };

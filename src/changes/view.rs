@@ -64,6 +64,7 @@ pub struct ChangesView {
     focus: FocusHandle,
     _list_subscription: Subscription,
     _diff_subscription: Subscription,
+    _diff_observe: Subscription,
     _appearance_subscription: Subscription,
     picker_task: Option<Task<()>>,
     repository_read: Option<RepositoryRead>,
@@ -73,6 +74,7 @@ pub struct ChangesView {
     repository_error: Option<String>,
     patch_status: PatchStatus,
     patch_bundle: Option<DiffBundle>,
+    advance_after_index: Option<PathBuf>,
 }
 
 struct RepositoryRead {
@@ -109,10 +111,11 @@ impl ChangesView {
                         })
                         .cloned();
                     if let Some(file) = file {
-                        this.set_included(&file, window, cx);
+                        this.set_included(&file, window, cx, true);
                     }
                 },
             });
+        let diff_observe = cx.observe(&diff_view, |_, _, cx| cx.notify());
         let history = cx.new(|cx| HistoryView::new(window, cx));
         let history_subscription =
             cx.subscribe_in(&history, window, |this, _, event, window, cx| match event {
@@ -172,6 +175,7 @@ impl ChangesView {
             focus,
             _list_subscription: subscription,
             _diff_subscription: diff_subscription,
+            _diff_observe: diff_observe,
             _appearance_subscription: window.observe_window_appearance(|window, cx| {
                 settings::sync_appearance(window.appearance(), cx);
             }),
@@ -183,6 +187,7 @@ impl ChangesView {
             repository_error: None,
             patch_status: PatchStatus::default(),
             patch_bundle: None,
+            advance_after_index: None,
         };
         if let Some(path) = path {
             view.load_repository(path, window, cx);
@@ -207,7 +212,13 @@ impl ChangesView {
         cx.notify();
     }
 
-    pub fn set_included(&mut self, file: &FileChange, window: &Window, cx: &mut Context<Self>) {
+    pub fn set_included(
+        &mut self,
+        file: &FileChange,
+        window: &Window,
+        cx: &mut Context<Self>,
+        advance: bool,
+    ) {
         if self.repository_busy(cx) || !file.is_includable() {
             return;
         }
@@ -219,6 +230,7 @@ impl ChangesView {
             ChangeGroup::Staged => ChangeGroup::Unstaged,
             ChangeGroup::Unstaged => ChangeGroup::Staged,
         };
+        self.advance_after_index = advance.then(|| next_in_group(repository, file)).flatten();
         let root = repository.root().to_owned();
         let file = file.clone();
         let command = cx.background_spawn(async move {
@@ -230,6 +242,7 @@ impl ChangesView {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.index_task = None;
                 if let Err(error) = result {
+                    this.advance_after_index = None;
                     this.commit_panel
                         .update(cx, |panel, cx| panel.show_error(Some(error.to_string()), cx));
                 }
@@ -450,7 +463,11 @@ impl ChangesView {
         });
         let delegate = FileList::new(Rc::clone(&repository), cx.weak_entity());
         let previous = if same_repository { self.selected.as_ref() } else { None };
-        let index = delegate.initial_selection(previous);
+        let advance_path = self.advance_after_index.take();
+        let index = advance_path
+            .as_ref()
+            .and_then(|path| delegate.index_for_path(path))
+            .or_else(|| delegate.initial_selection(previous));
         let selected = index.and_then(|ix| delegate.file(ix)).cloned();
         self.files.update(cx, |list, cx| {
             *list.delegate_mut() = delegate;
@@ -754,6 +771,16 @@ fn same_worktree_file(previous: Option<&FileChange>, next: Option<&FileChange>) 
     previous.zip(next).is_some_and(|(previous, next)| {
         previous.path() == next.path() && previous.group() == next.group()
     })
+}
+
+fn next_in_group(repository: &RepositorySnapshot, file: &FileChange) -> Option<PathBuf> {
+    let group: Vec<&FileChange> =
+        repository.changes().iter().filter(|candidate| candidate.group() == file.group()).collect();
+    let position = group.iter().position(|candidate| candidate.path() == file.path())?;
+    group
+        .get(position + 1)
+        .or_else(|| group.get(position.checked_sub(1)?))
+        .map(|candidate| candidate.path().to_path_buf())
 }
 
 impl Render for ChangesView {

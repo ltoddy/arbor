@@ -7,16 +7,16 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, IndexPath, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, div,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div,
 };
 
 use crate::changes::history::view::panes::note;
 use crate::changes::labels;
 use crate::changes::path::diff_path;
-use crate::repository::{CommitEntry, CommitFile, RefEntry, WorktreeEntry};
-use crate::{i18n, theme};
+use crate::i18n;
+use crate::repository::{CommitEntry, CommitFile, LineStats, RefEntry, WorktreeEntry};
 
 pub struct DockList<T> {
     rows: Vec<Row<T>>,
@@ -72,6 +72,24 @@ impl<T: 'static> ListDelegate for DockList<T> {
         let tooltip = row.accessibility_label();
         let muted = cx.theme().muted_foreground;
         let marker = cx.theme().primary;
+        let trailing: Option<AnyElement> = if let Some(status) = row.file_status {
+            Some(
+                labels::file_status_trailing(status, row.file_stats.unwrap_or_default(), cx)
+                    .into_any_element(),
+            )
+        } else {
+            row.trailing.clone().map(|trailing| {
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(muted)
+                    .when(row.is_commit, |this| {
+                        this.font_family(cx.theme().mono_font_family.clone())
+                    })
+                    .child(trailing)
+                    .into_any_element()
+            })
+        };
         Some(
             ListItem::new(row.key.clone()).child(
                 h_flex()
@@ -113,19 +131,7 @@ impl<T: 'static> ListDelegate for DockList<T> {
                                     .child(subtitle)
                             })),
                     )
-                    .children(row.trailing.clone().map(|trailing| {
-                        div()
-                            .flex_shrink_0()
-                            .text_xs()
-                            .text_color(
-                                row.file_status
-                                    .map_or(muted, |status| theme::file_status_color(status, cx)),
-                            )
-                            .when(row.is_commit, |this| {
-                                this.font_family(cx.theme().mono_font_family.clone())
-                            })
-                            .child(trailing)
-                    })),
+                    .children(trailing),
             ),
         )
     }
@@ -198,6 +204,7 @@ pub struct Row<T> {
     subtitle: Option<SharedString>,
     trailing: Option<SharedString>,
     file_status: Option<Delta>,
+    file_stats: Option<LineStats>,
     search: String,
     is_commit: bool,
     is_merge: bool,
@@ -214,6 +221,7 @@ impl<T> Row<T> {
             subtitle: None,
             trailing: None,
             file_status: None,
+            file_stats: None,
             is_commit: false,
             is_merge: false,
         }
@@ -296,6 +304,7 @@ impl Row<CommitFile> {
             Self::new(format!("{:?}:{:?}", file.previous_path(), file.path()), file.clone(), path)
                 .trailing(SharedString::new_static(i18n::status(file.status_label())));
         row.file_status = Some(file.status());
+        row.file_stats = Some(file.stats());
         row
     }
 }

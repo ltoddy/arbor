@@ -343,6 +343,5 @@ impl Render for DiffView {
                 )
             })
             .child(div().flex_1().min_w_0().min_h_0().child(body))
-            .when(self.location.is_some(), |view| view.child(self.render_selection_status(cx)))
     }
 }

@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::rc::Rc;
 
 use gpui_kit::component::checkbox::Checkbox;
@@ -10,9 +11,9 @@ use gpui_kit::{
     div,
 };
 
-use crate::changes::ChangesView;
+use crate::changes::{ChangesView, labels};
+use crate::i18n;
 use crate::repository::{ChangeGroup, FileChange, RepositorySnapshot};
-use crate::{i18n, theme};
 
 #[derive(Default)]
 pub struct FileList {
@@ -54,6 +55,15 @@ impl FileList {
         } else {
             IndexPath::new(position - self.staged_count).section(1)
         }
+    }
+
+    pub fn index_for_path(&self, path: &Path) -> Option<IndexPath> {
+        (0..2).find_map(|section| {
+            self.section(section)
+                .iter()
+                .position(|candidate| candidate.path() == path)
+                .map(|row| IndexPath::new(row).section(section))
+        })
     }
 
     pub fn initial_selection(&self, previous: Option<&FileChange>) -> Option<IndexPath> {
@@ -123,7 +133,8 @@ impl ListDelegate for FileList {
                 .checked(staged)
                 .disabled(busy || !file.is_includable())
                 .on_change(move |_, window, cx| {
-                    let _ = owner.update(cx, |owner, cx| owner.set_included(&file, window, cx));
+                    let _ =
+                        owner.update(cx, |owner, cx| owner.set_included(&file, window, cx, false));
                 })
         });
         let name = file
@@ -161,13 +172,7 @@ impl ListDelegate for FileList {
                                     .child(dir)
                             })),
                     )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_xs()
-                            .text_color(theme::file_status_color(file.status(), cx))
-                            .child(i18n::status(file.status_label())),
-                    ),
+                    .child(labels::file_status_trailing(file.status(), file.stats(), cx)),
             ),
         )
     }

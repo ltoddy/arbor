@@ -1,6 +1,7 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use git2::{Delta, DiffDelta, Reference, Repository, RepositoryOpenFlags};
+use git2::{Delta, Diff, DiffDelta, Patch, Reference, Repository, RepositoryOpenFlags};
 
 use crate::repository::error::RepositoryError;
 
@@ -99,4 +100,57 @@ fn status_label(status: Delta) -> &'static str {
         Delta::Ignored => "Ignored",
         Delta::Unmodified => "Unmodified",
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LineStats {
+    additions: usize,
+    deletions: usize,
+}
+
+impl LineStats {
+    pub fn new(additions: usize, deletions: usize) -> Self {
+        Self { additions, deletions }
+    }
+
+    pub fn additions(self) -> usize {
+        self.additions
+    }
+
+    pub fn deletions(self) -> usize {
+        self.deletions
+    }
+}
+
+pub fn status_letter(status: Delta) -> &'static str {
+    match status {
+        Delta::Added => "A",
+        Delta::Deleted => "D",
+        Delta::Modified => "M",
+        Delta::Renamed => "R",
+        Delta::Copied => "C",
+        Delta::Typechange => "T",
+        Delta::Untracked => "U",
+        Delta::Conflicted => "!",
+        Delta::Unreadable => "?",
+        Delta::Ignored => "I",
+        Delta::Unmodified => "·",
+    }
+}
+
+pub fn collect_diff_stats(diff: &Diff<'_>) -> HashMap<PathBuf, LineStats> {
+    let mut stats = HashMap::new();
+    for (index, delta) in diff.deltas().enumerate() {
+        let Some(path) = delta_path(&delta) else {
+            continue;
+        };
+        let Ok(Some(patch)) = Patch::from_diff(diff, index) else {
+            continue;
+        };
+        let Ok((_, additions, deletions)) = patch.line_stats() else {
+            continue;
+        };
+        stats.insert(path.to_path_buf(), LineStats::new(additions, deletions));
+    }
+    stats
 }

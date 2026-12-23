@@ -1,71 +1,119 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 600" role="img" aria-labelledby="title description">
   <title id="title">Arbor 主窗口布局示意图</title>
-  <desc id="description">窗口顶部是标题栏、仓库工具栏和错误提示条。左侧是变更文件列表和提交面板；右侧是上方的 Diff 面板和下方的历史面板。
-    历史面板的日志页从左到右是引用栏、提交列表区和提交详情栏。虚线标出可调整大小的分隔线。
-  </desc>
+  <desc id="description">窗口顶部是标题栏、仓库工具栏和错误提示条。左侧是变更侧栏：标题行、已暂存/未暂存文件列表（行尾为状态标记与增删行数）和提交面板。
+    右侧上方是 Diff 面板（工具栏、版本对照行、正文、底部状态栏），下方是历史面板；历史日志页从左到右是引用栏、提交列表区和提交详情栏。虚线标出可调整大小的分隔线。</desc>
   <style>
     text { font-family: system-ui, -apple-system, "PingFang SC", "Noto Sans CJK SC", sans-serif; fill: #15243a; }
     .label { font-size: 16px; font-weight: 650; }
-    .detail { font-size: 14px; fill: #425169; }
-    .caption { font-size: 13px; fill: #425169; }
+    .strong { font-size: 14px; font-weight: 650; fill: #2a3a52; }
+    .detail { font-size: 13px; fill: #425169; }
+    .caption { font-size: 12px; fill: #425169; }
+    .tail { font-size: 11px; font-weight: 700; }
+    .st-m { fill: #0033b3; }
+    .st-add { fill: #067d17; }
+    .st-del { fill: #c54e58; }
     .rule { stroke: #9eacbd; stroke-width: 1; }
     .split { stroke: #546983; stroke-width: 2; stroke-dasharray: 5 4; }
   </style>
 
   <rect width="960" height="600" rx="14" fill="#f6f8fc"/>
   <rect x="20" y="20" width="920" height="550" rx="8" fill="#fff"/>
-  <path d="M28 20h904a8 8 0 0 1 8 8v32H20V28a8 8 0 0 1 8-8z" fill="#e9eef5"/>
-  <rect x="20" y="60" width="920" height="60" fill="#f6f8fc"/>
-  <rect x="20" y="120" width="920" height="30" fill="#fff4e6"/>
-  <path d="M20 150h228v420H28a8 8 0 0 1-8-8z" fill="#edf3fa"/>
-  <path d="M256 150h684v28H256zM256 367h684v28H256z" fill="#dceaf8"/>
-  <path d="M248 150h8v420h-8zM256 359h684v8H256z" fill="#d5dfeb"/>
+
+  <!-- 标题栏 / 工具栏 / 错误条 -->
+  <path d="M28 20h904a8 8 0 0 1 8 8v26H20V28a8 8 0 0 1 8-8z" fill="#e9eef5"/>
+  <rect x="20" y="54" width="920" height="56" fill="#f6f8fc"/>
+  <rect x="20" y="110" width="920" height="28" fill="#fff4e6"/>
+
+  <!-- 变更侧栏底色 -->
+  <path d="M20 138h228v432H28a8 8 0 0 1-8-8z" fill="#edf3fa"/>
+
+  <!-- Diff / 历史 面板底色条 -->
+  <rect x="256" y="146" width="684" height="36" rx="8" fill="#eef4fb" stroke="#cdd9e8"/>
+  <rect x="256" y="224" width="684" height="92" rx="6" fill="#fbfdff" stroke="#e2e9f2"/>
+  <rect x="256" y="326" width="684" height="30" fill="#f4f7fb"/>
+  <rect x="256" y="368" width="684" height="30" fill="#eaf1fa"/>
+
+  <!-- 分隔线 -->
   <path class="rule" fill="none"
-        d="M20 60h920M20 120h920M20 150h920M20 178h228M20 206h228M256 178h684M256 208h684M256 238h684M256 268h684M256 395h684M256 425h684"/>
-  <path class="split" d="M252 150v420M20 454h228M256 363h684"/>
+        d="M20 54h920M20 110h920M20 138h920M20 166h228M256 216h684M256 326h684M256 398h684"/>
+  <path class="split" d="M252 138v432M20 452h228M256 362h684"/>
+  <path class="split" fill="none" d="M441 406v158M716 406v158M716 498h224"/>
   <rect x="20" y="20" width="920" height="550" rx="8" fill="none" stroke="#8799af"/>
 
-  <text class="label" x="36" y="46">窗口标题栏</text>
-  <text class="label" x="480" y="46" text-anchor="middle">Arbor · 60 FPS</text>
-  <text class="label" x="36" y="84">仓库工具栏</text>
-  <text class="detail" x="36" y="107">打开仓库… · 仓库名 · 当前分支</text>
-  <text class="detail" x="924" y="107" text-anchor="end">刷新 · 变更侧栏开关 · 历史面板开关 · 设置…</text>
-  <text class="detail" x="36" y="140">仓库错误提示条（按需显示）</text>
+  <!-- 标题栏 -->
+  <text class="label" x="36" y="43">窗口标题栏</text>
+  <text class="label" x="480" y="43" text-anchor="middle">Arbor · 60 FPS</text>
 
-  <text class="label" x="36" y="170">变更侧栏</text>
-  <text class="caption" x="232" y="170" text-anchor="end">可隐藏</text>
-  <text class="detail" x="36" y="197">侧栏标题行</text>
-  <text class="label" x="36" y="233">变更文件列表</text>
-  <rect x="36" y="247" width="196" height="80" rx="5" fill="#fff" stroke="#c9d5e4"/>
-  <text class="detail" x="49" y="269">已暂存</text>
-  <path d="M49 279h169" stroke="#c9d5e4"/>
-  <text class="detail" x="49" y="303">未暂存</text>
-  <text class="label" x="36" y="480">提交面板</text>
-  <rect x="36" y="492" width="196" height="32" rx="5" fill="#fff" stroke="#c9d5e4"/>
-  <text class="detail" x="48" y="513">提交说明输入框</text>
-  <text class="detail" x="36" y="547">提交 / 修订 · 提交并推送</text>
+  <!-- 仓库工具栏 -->
+  <text class="label" x="36" y="78">仓库工具栏</text>
+  <text class="detail" x="36" y="100">打开仓库… · 仓库名 · 当前分支</text>
+  <text class="detail" x="924" y="100" text-anchor="end">刷新 · 侧栏开关 · 历史开关 · 设置…</text>
+  <text class="detail" x="36" y="129">仓库错误提示条（按需显示）</text>
 
-  <text class="label" x="272" y="170">Diff 面板</text>
-  <text class="caption" x="924" y="170" text-anchor="end">主内容区（右）</text>
-  <text class="detail" x="272" y="198">Diff 标题行</text>
-  <text class="detail" x="272" y="228">Diff 工具栏</text>
-  <text class="detail" x="924" y="228" text-anchor="end">差异块导航 · 文件导航 · 分栏 / 统一</text>
-  <text class="detail" x="272" y="258">版本对照行</text>
-  <text class="label" x="598" y="319" text-anchor="middle">Diff 正文</text>
+  <!-- 变更侧栏 -->
+  <text class="strong" x="36" y="158">侧栏标题行：提交 · 11 个更改</text>
+  <text class="label" x="36" y="196">变更文件列表</text>
 
-  <text class="label" x="272" y="387">历史面板</text>
-  <text class="caption" x="924" y="387" text-anchor="end">可隐藏</text>
-  <text class="detail" x="272" y="416">历史标签栏：日志 / 工作树</text>
-  <text class="caption" x="924" y="416" text-anchor="end">下方为「日志」页</text>
-  <path class="split" fill="none" d="M441 425v145M716 425v145M716 496h224"/>
-  <text class="label" x="272" y="454">引用栏</text>
-  <text class="detail" x="272" y="480">筛选引用 · 引用列表</text>
-  <text class="label" x="457" y="454">提交列表区</text>
-  <text class="detail" x="457" y="480">搜索提交 · 引用范围标签</text>
-  <text class="label" x="732" y="454">提交详情栏</text>
-  <text class="detail" x="732" y="480">提交文件列表</text>
-  <text class="detail" x="732" y="524">提交信息区</text>
+  <rect x="36" y="206" width="196" height="220" rx="5" fill="#fff" stroke="#c9d5e4"/>
+  <text class="detail" x="49" y="228">已暂存</text>
+  <rect x="49" y="237" width="12" height="12" rx="2" fill="#2f6fed" stroke="#2f6fed"/>
+  <path d="M52 243l2.2 2.2 4-4.4" fill="none" stroke="#fff" stroke-width="1.6"/>
+  <text class="detail" x="69" y="248">mod.rs</text>
+  <text class="tail" x="222" y="248" text-anchor="end"><tspan class="st-m">M</tspan><tspan class="st-del"> −1</tspan></text>
+  <path class="rule" d="M49 260h173"/>
 
+  <text class="detail" x="49" y="280">未暂存</text>
+
+  <rect x="49" y="289" width="12" height="12" rx="2" fill="#fff" stroke="#8fa3bd"/>
+  <text class="detail" x="69" y="300">file_list.rs</text>
+  <text class="tail" x="222" y="300" text-anchor="end"><tspan class="st-m">M</tspan><tspan class="st-add"> +17</tspan><tspan class="st-del"> −28</tspan></text>
+
+  <rect x="49" y="313" width="12" height="12" rx="2" fill="#fff" stroke="#8fa3bd"/>
+  <text class="detail" x="69" y="324">labels.rs</text>
+  <text class="tail" x="222" y="324" text-anchor="end"><tspan class="st-m">M</tspan><tspan class="st-add"> +28</tspan><tspan class="st-del"> −2</tspan></text>
+
+  <rect x="49" y="337" width="12" height="12" rx="2" fill="#fff" stroke="#8fa3bd"/>
+  <text class="detail" x="69" y="348">diff_pane.rs</text>
+  <text class="tail" x="222" y="348" text-anchor="end"><tspan class="st-m">M</tspan><tspan class="st-add"> +13</tspan><tspan class="st-del"> −13</tspan></text>
+
+  <path d="M49 372h173M49 392h150M49 412h160" stroke="#e6ecf4" stroke-width="3" stroke-linecap="round"/>
+
+  <!-- 提交面板 -->
+  <text class="label" x="36" y="478">提交面板</text>
+  <rect x="36" y="488" width="196" height="34" rx="5" fill="#fff" stroke="#c9d5e4"/>
+  <text class="detail" x="48" y="510">提交说明输入框</text>
+  <text class="detail" x="36" y="546">修订复选框 · 提交 / 提交并推送</text>
+
+  <!-- Diff 面板 -->
+  <text class="strong" x="272" y="169">Diff 工具栏</text>
+  <text class="caption" x="924" y="169" text-anchor="end">块导航 · 文件导航 · 更改行数 · 分栏 / 统一</text>
+  <text class="detail" x="272" y="206">版本对照行：HEAD → 工作树</text>
+
+  <text class="label" x="598" y="278" text-anchor="middle">Diff 正文</text>
+  <path d="M284 292h120M284 304h180M284 316h150" stroke="#e3eaf3" stroke-width="3" stroke-linecap="round"/>
+
+  <text class="detail" x="272" y="345">更改 · src/changes/view/diff_pane.rs</text>
+  <text class="caption" x="924" y="345" text-anchor="end">已选 0 个变更行 · …</text>
+
+  <!-- 历史面板 -->
+  <text class="strong" x="272" y="388">历史标签栏：日志 / 工作树</text>
+  <text class="caption" x="924" y="388" text-anchor="end">下方为「日志」页</text>
+
+  <text class="label" x="272" y="430">引用栏</text>
+  <text class="detail" x="272" y="456">筛选引用 · 引用列表</text>
+  <path d="M272 474h150M272 494h120M272 514h140M272 534h100" stroke="#e6ecf4" stroke-width="3" stroke-linecap="round"/>
+
+  <text class="label" x="457" y="430">提交列表区</text>
+  <text class="detail" x="457" y="456">搜索提交 · 引用范围标签</text>
+  <path d="M457 474h230M457 494h200M457 514h220M457 534h180" stroke="#e6ecf4" stroke-width="3" stroke-linecap="round"/>
+
+  <text class="label" x="732" y="430">提交详情栏</text>
+  <text class="detail" x="732" y="456">提交文件列表</text>
+  <path d="M732 474h180M732 488h150" stroke="#e6ecf4" stroke-width="3" stroke-linecap="round"/>
+  <text class="detail" x="732" y="520">提交信息区</text>
+  <path d="M732 536h180M732 550h140" stroke="#e6ecf4" stroke-width="3" stroke-linecap="round"/>
+
+  <!-- 图例 -->
   <path class="split" d="M20 585h30"/>
   <text class="caption" x="58" y="590">可拖动的分隔线</text>
 </svg>

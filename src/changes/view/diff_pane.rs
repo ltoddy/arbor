@@ -130,41 +130,41 @@ impl ChangesView {
             },
         };
         panel
-            .child(self.diff_title(path, cx))
             .child(self.diff_toolbar(cx))
             .child(self.versions(original, modified, cx))
             .child(div().flex_1().min_w_0().min_h_0().child(body))
+            .child(self.diff_status_bar(path, cx))
     }
 
-    fn diff_title(&self, path: impl Into<SharedString>, cx: &App) -> Div {
-        let path: SharedString = path.into();
+    fn diff_status_bar(&self, path: SharedString, cx: &App) -> Div {
         let source = if self.historical_diff.is_some() { i18n::commit() } else { i18n::changes() };
+        let selection = self.diff_view.read(cx).selection_status_text();
         h_flex()
             .flex_shrink_0()
             .min_w_0()
+            .items_center()
             .gap_2()
             .px_3()
             .py_1()
-            .border_b_1()
+            .border_t_1()
             .border_color(cx.theme().border)
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(source),
-            )
+            .text_xs()
+            .child(div().flex_shrink_0().text_color(cx.theme().muted_foreground).child(source))
             .child(
                 div()
                     .id("diff-path")
+                    .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_ellipsis_start()
                     .font_semibold()
-                    .text_sm()
+                    .text_color(cx.theme().foreground)
                     .child(path.clone())
                     .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx)),
             )
+            .children(selection.map(|text| {
+                div().flex_shrink_0().text_color(cx.theme().muted_foreground).child(text)
+            }))
     }
 
     fn diff_toolbar(&mut self, cx: &mut Context<Self>) -> Div {
@@ -227,7 +227,7 @@ impl ChangesView {
             .min_w_0()
             .flex_shrink_0()
             .mx_1p5()
-            .mt_0p5()
+            .mt_1p5()
             .h_10()
             .gap_2()
             .px_3()
