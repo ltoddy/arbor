@@ -272,7 +272,8 @@ impl Worktree {
             let display_buffer = display_patch_handle.to_buf().map_err(|source| {
                 RepositoryError::git("format full patch", error_path(), source)
             })?;
-            let display_text = String::from_utf8_lossy(&display_buffer);
+            let display_text = String::from_utf8_lossy(&display_buffer).into_owned();
+            let display_text = self.rewrite_display_patch(display_text, change.group(), &delta);
             display_text.hash(&mut fingerprint);
             display_patch.push_str(&display_text);
             files.extend(

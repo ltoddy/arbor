@@ -1,9 +1,15 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use git2::{Delta, Diff, DiffDelta, Patch, Reference, Repository, RepositoryOpenFlags};
+use git2::{
+    Delta, Diff, DiffDelta, FileMode, Oid, Patch, Reference, Repository, RepositoryOpenFlags,
+};
 
+use crate::repository::diff_body;
 use crate::repository::error::RepositoryError;
+
+type DiffBodySide = Option<Vec<u8>>;
+type DiffBodySides = (DiffBodySide, DiffBodySide);
 
 mod changes;
 mod history;
@@ -40,6 +46,61 @@ impl Worktree {
                 |source| RepositoryError::git("open repository", std::mem::take(&mut root), source),
             )?;
         Ok(Self { repository, root })
+    }
+
+    fn diff_body_sides(&self, group: ChangeGroup, delta: &DiffDelta<'_>) -> Option<DiffBodySides> {
+        if delta.flags().is_binary() {
+            return None;
+        }
+        let old = self.diff_body_old(delta)?;
+        let new = self.diff_body_new(group, delta)?;
+        Some((old, new))
+    }
+
+    fn rewrite_display_patch(
+        &self,
+        patch: String,
+        group: ChangeGroup,
+        delta: &DiffDelta<'_>,
+    ) -> String {
+        let Some((old, new)) = self.diff_body_sides(group, delta) else {
+            return patch;
+        };
+        diff_body::rewrite_display_patch(
+            &patch,
+            old.as_deref().unwrap_or_default(),
+            new.as_deref().unwrap_or_default(),
+            changes::DISPLAY_CONTEXT_LINES as usize,
+        )
+        .unwrap_or(patch)
+    }
+
+    fn diff_body_old(&self, delta: &DiffDelta<'_>) -> Option<DiffBodySide> {
+        if matches!(delta.status(), Delta::Added | Delta::Untracked) {
+            return Some(None);
+        }
+        Some(Some(self.blob_content(delta.old_file().id())?))
+    }
+
+    fn diff_body_new(&self, group: ChangeGroup, delta: &DiffDelta<'_>) -> Option<DiffBodySide> {
+        if matches!(delta.status(), Delta::Deleted) {
+            return Some(None);
+        }
+        if group == ChangeGroup::Unstaged
+            && matches!(
+                delta.new_file().mode(),
+                FileMode::Blob | FileMode::BlobGroupWritable | FileMode::BlobExecutable
+            )
+            && let Some(path) = delta.new_file().path()
+            && let Ok(content) = std::fs::read(self.root.join(path))
+        {
+            return Some(Some(content));
+        }
+        Some(Some(self.blob_content(delta.new_file().id())?))
+    }
+
+    fn blob_content(&self, id: Oid) -> Option<Vec<u8>> {
+        self.repository.find_blob(id).ok().map(|blob| blob.content().to_vec())
     }
 }
 
