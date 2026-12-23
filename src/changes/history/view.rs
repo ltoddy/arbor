@@ -397,7 +397,7 @@ impl HistoryView {
             .selected(selected)
             .accessibility_label(label)
             .flex_shrink_0()
-            .h_7()
+            .h_6()
             .px_3()
             .text_sm()
             .rounded_md()
@@ -449,7 +449,7 @@ impl Render for HistoryView {
                 h_flex()
                     .flex_shrink_0()
                     .px_2()
-                    .py_1()
+                    .py_0p5()
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .child(

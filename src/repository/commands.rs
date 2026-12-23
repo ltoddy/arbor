@@ -151,7 +151,8 @@ impl GitWorktree {
         Ok(())
     }
 
-    fn resolve_root(root: &Path) -> Result<PathBuf, CommandError> {
+    fn resolve_root(root: impl AsRef<Path>) -> Result<PathBuf, CommandError> {
+        let root = root.as_ref();
         root.canonicalize()
             .map_err(|source| CommandError::io("resolve repository root", root, source))
     }
@@ -221,7 +222,13 @@ impl GitWorktree {
         }
     }
 
-    fn upstream_config(&self, branch: &str, field: &str) -> Result<String, CommandError> {
+    fn upstream_config(
+        &self,
+        branch: impl AsRef<str>,
+        field: impl AsRef<str>,
+    ) -> Result<String, CommandError> {
+        let branch = branch.as_ref();
+        let field = field.as_ref();
         let key = format!("branch.{branch}.{field}");
         let values = self.config_values(&key)?.ok_or_else(|| {
             CommandError::invalid(format!("branch '{branch}' has no configured upstream"))
@@ -321,8 +328,8 @@ impl CommandError {
         Self::Io { action, path: path.into(), source }
     }
 
-    fn start_git(action: &'static str, path: &Path, source: io::Error) -> Self {
-        Self::StartGit { action, path: path.to_owned(), source }
+    fn start_git(action: &'static str, path: impl AsRef<Path>, source: io::Error) -> Self {
+        Self::StartGit { action, path: path.as_ref().to_owned(), source }
     }
 
     fn git(action: &'static str, output: Output) -> Self {

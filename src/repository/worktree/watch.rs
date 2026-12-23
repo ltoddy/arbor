@@ -24,7 +24,8 @@ pub struct WatchChanges {
 impl WatchChanges {
     const PATH_LIMIT: usize = 256;
 
-    fn add_path(&mut self, path: &Path) {
+    fn add_path(&mut self, path: impl AsRef<Path>) {
+        let path = path.as_ref();
         if self.diff {
             return;
         }
@@ -175,7 +176,8 @@ impl WorkdirFilter {
         !event.paths.is_empty()
     }
 
-    fn includes(&mut self, path: &Path, kind: EventKind) -> bool {
+    fn includes(&mut self, path: impl AsRef<Path>, kind: EventKind) -> bool {
+        let path = path.as_ref();
         if matches!(
             kind,
             EventKind::Modify(ModifyKind::Metadata(MetadataKind::Any | MetadataKind::WriteTime))
@@ -209,9 +211,10 @@ impl WorkdirFilter {
 
     fn is_relevant(
         repository: &Repository,
-        path: &Path,
+        path: impl AsRef<Path>,
         kind: EventKind,
     ) -> Result<bool, git2::Error> {
+        let path = path.as_ref();
         let rule_file = path.ends_with(".gitignore") || path.ends_with(".gitattributes");
         let folder_event = matches!(
             kind,
@@ -231,7 +234,11 @@ impl WorkdirFilter {
         Ok(true)
     }
 
-    fn has_tracked_path(repository: &Repository, path: &Path) -> Result<bool, git2::Error> {
+    fn has_tracked_path(
+        repository: &Repository,
+        path: impl AsRef<Path>,
+    ) -> Result<bool, git2::Error> {
+        let path = path.as_ref();
         let mut index = repository.index()?;
         index.read(false)?;
         if (0..=3).any(|stage| index.get_path(path, stage).is_some()) {
@@ -316,11 +323,12 @@ impl WatchPaths {
         }
     }
 
-    fn matches(path: &Path, names: &[&str]) -> bool {
+    fn matches(path: impl AsRef<Path>, names: &[&str]) -> bool {
+        let path = path.as_ref();
         names.iter().any(|name| path == Path::new(name))
     }
 
-    fn is_lock(path: &Path) -> bool {
-        path.extension().is_some_and(|extension| extension == "lock")
+    fn is_lock(path: impl AsRef<Path>) -> bool {
+        path.as_ref().extension().is_some_and(|extension| extension == "lock")
     }
 }

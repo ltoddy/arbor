@@ -13,7 +13,7 @@ use self::palette::Palette;
 
 pub const PANEL_HALF_GAP: Rems = rems(0.125);
 
-pub const ISLAND_RADIUS: f32 = 20.;
+pub const ISLAND_RADIUS: f32 = 16.;
 
 pub fn install(cx: &mut App) {
     let light = Rc::new(Palette::for_mode(ThemeMode::Light).config(&cx.theme().light_theme));

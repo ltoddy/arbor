@@ -250,8 +250,10 @@ impl Render for CommitPanel {
             .size_full()
             .min_h_0()
             .min_w_0()
-            .p_3()
-            .gap_2()
+            .px_3()
+            .pt_2p5()
+            .pb_2p5()
+            .gap_1p5()
             .child(
                 Checkbox::new("amend-commit")
                     .flex_shrink_0()
@@ -275,7 +277,7 @@ impl Render for CommitPanel {
                         theme::editor_surface(cx)
                     })
                     .flex_1()
-                    .min_h(rems(2.5))
+                    .min_h(rems(2.25))
                     .disabled(!open || busy)
                     .accessibility_id("commit-message")
                     .aria_label(i18n::commit_message()),

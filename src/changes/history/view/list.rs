@@ -91,7 +91,7 @@ impl<T: 'static> ListDelegate for DockList<T> {
             })
         };
         Some(
-            ListItem::new(row.key.clone()).child(
+            ListItem::new(row.key.clone()).py_0p5().child(
                 h_flex()
                     .w_full()
                     .min_w_0()
@@ -231,8 +231,8 @@ impl<T> Row<T> {
         &self.value
     }
 
-    pub fn matches_query(&self, query: &str) -> bool {
-        self.search.contains(query)
+    pub fn matches_query(&self, query: impl AsRef<str>) -> bool {
+        self.search.contains(query.as_ref())
     }
 
     fn subtitle(mut self, text: impl Into<SharedString>) -> Self {

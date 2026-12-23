@@ -128,8 +128,8 @@ impl HistoryView {
                 h_flex()
                     .flex_shrink_0()
                     .px_3()
-                    .py_1()
-                    .gap_2()
+                    .py_0p5()
+                    .gap_1p5()
                     .text_sm()
                     .font_semibold()
                     .child(i18n::files())
@@ -160,7 +160,9 @@ impl HistoryView {
             .id(SharedString::from(format!("commit-message:{hash}")))
             .child(
                 v_flex()
-                    .p_3()
+                    .px_3()
+                    .pt_2p5()
+                    .pb_2p5()
                     .gap_1()
                     .child(div().text_sm().font_semibold().child(i18n::commit_message_detail()))
                     .child(div().text_xs().text_color(cx.theme().muted_foreground).child(format!(
@@ -194,7 +196,7 @@ pub fn render_worktrees(view: &HistoryView, window: &Window, cx: &Context<Histor
                 .flex_shrink_0()
                 .justify_between()
                 .px_3()
-                .py_1()
+                .py_0p5()
                 .border_b_1()
                 .border_color(cx.theme().border)
                 .child(div().text_sm().font_semibold().child(i18n::worktrees()))
@@ -233,7 +235,7 @@ fn list_panel<T: 'static>(
 }
 
 fn search_field(label: &'static str, input: &Entity<InputState>, cx: &App) -> Div {
-    div().flex_shrink_0().min_w_0().px_3().py_1().child(
+    div().flex_shrink_0().min_w_0().px_3().py_0p5().child(
         Input::new(input)
             .bg(theme::editor_surface(cx))
             .small()
@@ -244,5 +246,5 @@ fn search_field(label: &'static str, input: &Entity<InputState>, cx: &App) -> Di
 }
 
 pub fn note(message: impl Into<SharedString>, cx: &App) -> Div {
-    div().px_3().py_2().text_sm().text_color(cx.theme().muted_foreground).child(message.into())
+    div().px_3().py_1p5().text_sm().text_color(cx.theme().muted_foreground).child(message.into())
 }

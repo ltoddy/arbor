@@ -110,7 +110,7 @@ impl DiffView {
             .items_center()
             .gap_2()
             .px_3()
-            .py_2()
+            .py_1p5()
             .flex_shrink_0()
             .child(div().flex_1().min_w_0().child(Input::new(&self.search_input).small()))
             .child(

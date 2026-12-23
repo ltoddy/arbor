@@ -148,7 +148,7 @@ impl DiffView {
         self.model = if self.patch.is_empty() {
             None
         } else {
-            match DiffPatch::parse(&self.patch) {
+            match DiffPatch::parse(self.patch.as_str()) {
                 Ok(model) => {
                     if let Some(message) = model.partial_error() {
                         self.tool_error = Some(i18n::partial_unavailable(message));
@@ -335,7 +335,7 @@ impl Render for DiffView {
                 view.child(
                     div()
                         .px_3()
-                        .py_1()
+                        .py_0p5()
                         .text_sm()
                         .text_color(cx.theme().danger)
                         .whitespace_normal()

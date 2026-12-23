@@ -657,9 +657,9 @@ impl ChangesView {
             .child(
                 h_flex()
                     .flex_shrink_0()
-                    .gap_2()
+                    .gap_1p5()
                     .px_3()
-                    .py_2()
+                    .py_1p5()
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .child(div().font_semibold().text_sm().child(i18n::commit()))
@@ -672,7 +672,7 @@ impl ChangesView {
             );
         let files = if count == 0 {
             div().size_full().min_h_0().child(
-                div().px_3().py_2().text_sm().text_color(cx.theme().muted_foreground).child(
+                div().px_3().py_1p5().text_sm().text_color(cx.theme().muted_foreground).child(
                     if self.repository.is_some() {
                         i18n::no_changed_files()
                     } else {
@@ -708,7 +708,7 @@ impl ChangesView {
         };
         let history_label =
             if self.show_history { i18n::hide_history_panel() } else { i18n::show_history_panel() };
-        let mut bar = h_flex().flex_shrink_0().min_w_0().gap_2().px_1().pt_2().pb_1().child(
+        let mut bar = h_flex().flex_shrink_0().min_w_0().gap_1p5().px_1().pt_1p5().pb_1().child(
             Button::new("open-repository")
                 .small()
                 .label(i18n::open_repository_menu())
@@ -837,7 +837,7 @@ impl Render for ChangesView {
                     .mx_1()
                     .mb_1()
                     .px_3()
-                    .py_2()
+                    .py_1p5()
                     .rounded(cx.theme().radius_lg)
                     .border_1()
                     .border_color(theme::error_border(cx))

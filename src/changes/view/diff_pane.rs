@@ -145,7 +145,7 @@ impl ChangesView {
             .items_center()
             .gap_2()
             .px_3()
-            .py_1()
+            .py_0p5()
             .border_t_1()
             .border_color(cx.theme().border)
             .text_xs()
@@ -228,7 +228,7 @@ impl ChangesView {
             .flex_shrink_0()
             .mx_1p5()
             .mt_1p5()
-            .h_10()
+            .h_9()
             .gap_2()
             .px_3()
             .rounded_md()
@@ -339,19 +339,20 @@ impl ChangesView {
             .border_b_1()
             .border_color(cx.theme().border);
         match self.missing_diff_side() {
-            Some(DiffSide::Original) => row.child(div().p_1p5().child(modified)),
-            Some(DiffSide::Modified) => row.child(div().p_1p5().child(original)),
+            Some(DiffSide::Original) => row.child(div().px_1p5().py_1().child(modified)),
+            Some(DiffSide::Modified) => row.child(div().px_1p5().py_1().child(original)),
             _ if self.diff.read(cx).mode() == DiffMode::Split => row
                 .child(
                     div()
                         .w_1_2()
-                        .p_1p5()
+                        .px_1p5()
+                        .py_1()
                         .border_r_1()
                         .border_color(cx.theme().border)
                         .child(original),
                 )
-                .child(div().w_1_2().p_1p5().child(modified)),
-            _ => row.child(div().p_1p5().child(format!("{original} → {modified}"))),
+                .child(div().w_1_2().px_1p5().py_1().child(modified)),
+            _ => row.child(div().px_1p5().py_1().child(format!("{original} → {modified}"))),
         }
     }
 }
@@ -361,8 +362,8 @@ fn message_panel(title: &'static str, message: impl IntoElement, cx: &App) -> Di
         .size_full()
         .items_center()
         .justify_center()
-        .gap_2()
-        .p_6()
+        .gap_1p5()
+        .p_4()
         .text_center()
         .child(div().font_semibold().child(title))
         .child(div().text_sm().text_color(cx.theme().muted_foreground).child(message))

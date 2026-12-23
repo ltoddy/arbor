@@ -115,7 +115,8 @@ impl GitWorktree {
         command
     }
 
-    fn check_path_spelling(&self, path: &Path) -> Result<(), CommandError> {
+    fn check_path_spelling(&self, path: impl AsRef<Path>) -> Result<(), CommandError> {
+        let path = path.as_ref();
         for entry in path.ancestors() {
             let Some(name) = entry.file_name() else {
                 break;

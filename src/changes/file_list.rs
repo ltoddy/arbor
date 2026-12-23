@@ -57,7 +57,8 @@ impl FileList {
         }
     }
 
-    pub fn index_for_path(&self, path: &Path) -> Option<IndexPath> {
+    pub fn index_for_path(&self, path: impl AsRef<Path>) -> Option<IndexPath> {
+        let path = path.as_ref();
         (0..2).find_map(|section| {
             self.section(section)
                 .iter()
@@ -104,7 +105,7 @@ impl ListDelegate for FileList {
     ) -> Option<impl IntoElement> {
         let label = if section == 0 { i18n::staged() } else { i18n::unstaged() };
         Some(
-            h_flex().h_8().px_3().gap_2().text_sm().font_semibold().child(label).child(
+            h_flex().h_7().px_3().gap_1p5().text_sm().font_semibold().child(label).child(
                 div()
                     .text_color(cx.theme().muted_foreground)
                     .font_normal()
@@ -149,7 +150,7 @@ impl ListDelegate for FileList {
             .filter(|path| !path.as_os_str().is_empty())
             .map(|path| path.display().to_string());
         Some(
-            ListItem::new(id).child(
+            ListItem::new(id).py_0p5().child(
                 h_flex()
                     .w_full()
                     .min_w_0()

@@ -329,8 +329,8 @@ impl SettingsView {
             (i18n::quit_arbor(), Kbd::global_binding_for_action(&Quit::new(), window)),
         ];
         v_flex()
-            .gap_2()
-            .pt_3()
+            .gap_1p5()
+            .pt_2p5()
             .border_t_1()
             .border_color(cx.theme().border)
             .text_sm()
@@ -379,7 +379,7 @@ impl SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
-            .gap_4()
+            .gap_3()
             .child(self.render_language(cx))
             .child(self.render_appearance(cx))
             .child(self.render_interface_grid())
