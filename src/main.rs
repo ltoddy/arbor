@@ -1,4 +1,5 @@
 mod changes;
+mod frame_rate_indicator;
 mod i18n;
 mod repository;
 mod settings;
@@ -15,6 +16,7 @@ use gpui_kit::{
 use crate::changes::{
     ChangesView, OpenRepository, RefreshChanges, ToggleChangesSidebar, ToggleHistoryPanel,
 };
+use crate::frame_rate_indicator::FrameRateIndicator;
 use crate::repository::check_worktree;
 use crate::settings::OpenSettings;
 
@@ -32,7 +34,10 @@ fn new_window_options(cx: &App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, size(px(1120.), px(720.)), cx)),
         window_min_size: Some(size(px(760.), px(420.))),
-        titlebar: Some(TitlebarOptions { title: Some("Arbor".into()), ..Default::default() }),
+        titlebar: Some(TitlebarOptions {
+            title: Some(FrameRateIndicator::INITIAL_TITLE.into()),
+            ..Default::default()
+        }),
         ..Default::default()
     }
 }
@@ -98,6 +103,7 @@ fn main() -> ExitCode {
             #[cfg(target_os = "macos")]
             setup_app_menu(cx);
             gpui_kit::open_window(new_window_options(cx), cx, move |window, cx| {
+                FrameRateIndicator::new(window).start(window, cx);
                 cx.new(|cx| ChangesView::new(path, window, cx))
             })
             .detach_and_log_err(cx);
