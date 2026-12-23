@@ -1,3 +1,7 @@
+mod list;
+mod panes;
+
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use git2::Oid;
@@ -10,16 +14,29 @@ use gpui_kit::{
     ParentElement as _, Render, Styled as _, Subscription, Task, Window, div,
 };
 
-use super::components::{note, render_log, render_worktrees};
-use super::events::HistoryEvent;
-use super::list::{DockList, Rows, new_list, select_index};
-use super::logic::ancestors;
-use super::row::{RefKey, Row};
+use self::list::{DockList, RefKey, Row, Rows, new_list, select_index};
+use self::panes::{note, render_log, render_worktrees};
 use crate::i18n;
-use crate::repository::{CommitDetails, CommitFile, History, RefEntry};
+use crate::repository::{CommitDetails, CommitEntry, CommitFile, History, RefEntry, Worktree};
+
+#[derive(Debug)]
+pub enum HistoryEvent {
+    OpenWorktree(PathBuf),
+    OpenDiff(Oid, CommitFile),
+}
+
+impl HistoryEvent {
+    fn open_worktree(path: PathBuf) -> Self {
+        Self::OpenWorktree(path)
+    }
+
+    fn open_diff(id: Oid, file: CommitFile) -> Self {
+        Self::OpenDiff(id, file)
+    }
+}
 
 #[derive(Default)]
-pub enum Details {
+enum Details {
     #[default]
     Idle,
     Loading,
@@ -46,15 +63,15 @@ pub struct HistoryView {
     root: Option<PathBuf>,
     history: Option<History>,
     history_error: Option<String>,
-    pub selected_ref: Option<RefKey>,
-    pub selected_commit: Option<Oid>,
-    pub details: Details,
-    pub ref_filter: Entity<InputState>,
-    pub commit_search: Entity<InputState>,
-    pub refs: Rows<Option<RefKey>>,
-    pub commits: Rows<Oid>,
-    pub files: Rows<CommitFile>,
-    pub worktrees: Rows<PathBuf>,
+    selected_ref: Option<RefKey>,
+    selected_commit: Option<Oid>,
+    details: Details,
+    ref_filter: Entity<InputState>,
+    commit_search: Entity<InputState>,
+    refs: Rows<Option<RefKey>>,
+    commits: Rows<Oid>,
+    files: Rows<CommitFile>,
+    worktrees: Rows<PathBuf>,
     history_generation: u64,
     detail_generation: u64,
     history_task: Option<Task<()>>,
@@ -95,7 +112,7 @@ impl HistoryView {
                 let selection = match *event {
                     ListEvent::Select(ix) | ListEvent::Confirm(ix) => {
                         let Some(row) = list.read(cx).delegate().row(ix) else { return };
-                        row.value.clone()
+                        row.value().clone()
                     },
                     ListEvent::Cancel => None,
                 };
@@ -113,7 +130,7 @@ impl HistoryView {
                 }
                 let id = match *event {
                     ListEvent::Select(ix) | ListEvent::Confirm(ix) => {
-                        list.read(cx).delegate().row(ix).map(|row| row.value)
+                        list.read(cx).delegate().row(ix).map(|row| *row.value())
                     },
                     ListEvent::Cancel => None,
                 };
@@ -125,7 +142,7 @@ impl HistoryView {
                     && let Some(id) = this.selected_commit
                     && let Some(row) = list.read(cx).delegate().row(ix)
                 {
-                    cx.emit(HistoryEvent::open_diff(id, row.value.clone()));
+                    cx.emit(HistoryEvent::open_diff(id, row.value().clone()));
                 }
             }),
             cx.subscribe(&worktrees, |this, list, event, cx| {
@@ -135,7 +152,7 @@ impl HistoryView {
                 if let ListEvent::Confirm(ix) = *event
                     && let Some(row) = list.read(cx).delegate().row(ix)
                 {
-                    cx.emit(HistoryEvent::open_worktree(row.value.clone()));
+                    cx.emit(HistoryEvent::open_worktree(row.value().clone()));
                 }
                 cx.notify();
             }),
@@ -175,7 +192,7 @@ impl HistoryView {
         self.history_error = None;
         self.history_generation += 1;
         let generation = self.history_generation;
-        let read = cx.background_spawn(async move { History::read(&root) });
+        let read = cx.background_spawn(async move { Worktree::discover(&root)?.history() });
         self.history_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = read.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -219,7 +236,7 @@ impl HistoryView {
         });
         self.worktrees.update(cx, |list, cx| {
             let previous = if same_root {
-                list.selected_index().and_then(|ix| list.delegate().row(ix)).map(|row| &row.value)
+                list.selected_index().and_then(|ix| list.delegate().row(ix)).map(Row::value)
             } else {
                 None
             };
@@ -240,7 +257,7 @@ impl HistoryView {
         let query = self.ref_filter.read(cx).value().trim().to_lowercase();
         self.refs.update(cx, |list, cx| {
             let delegate = list.delegate_mut();
-            delegate.filter(|row| row.search.contains(&query), i18n::no_matching_refs());
+            delegate.filter(|row| row.matches_query(&query), i18n::no_matching_refs());
             let ix = delegate.index_of(&self.selected_ref);
             select_index(list, ix, window, cx);
         });
@@ -264,8 +281,8 @@ impl HistoryView {
             let delegate = list.delegate_mut();
             delegate.filter(
                 |row| {
-                    reachable.as_ref().is_none_or(|ids| ids.contains(&row.value))
-                        && row.search.contains(&query)
+                    reachable.as_ref().is_none_or(|ids| ids.contains(row.value()))
+                        && row.matches_query(&query)
                 },
                 empty,
             );
@@ -274,7 +291,7 @@ impl HistoryView {
                 .and_then(|id| delegate.index_of(&id))
                 .or_else(|| tip.and_then(|id| delegate.index_of(&id)))
                 .or_else(|| delegate.row(IndexPath::new(0)).map(|_| IndexPath::new(0)));
-            let id = ix.and_then(|ix| delegate.row(ix)).map(|row| row.value);
+            let id = ix.and_then(|ix| delegate.row(ix)).map(|row| *row.value());
             select_index(list, ix, window, cx);
             id
         });
@@ -297,7 +314,8 @@ impl HistoryView {
         if let (Some(id), Some(root)) = (id, self.root.clone()) {
             self.details = Details::loading();
             let generation = self.detail_generation;
-            let read = cx.background_spawn(async move { CommitDetails::read(&root, id) });
+            let read =
+                cx.background_spawn(async move { Worktree::discover(&root)?.commit_details(id) });
             self.detail_task = Some(cx.spawn_in(window, async move |this, cx| {
                 let result = read.await;
                 let _ = this.update_in(cx, |this, _, cx| {
@@ -355,11 +373,11 @@ impl HistoryView {
         cx.emit(HistoryEvent::open_diff(id, file));
     }
 
-    pub fn selected_worktree<'app>(&self, cx: &'app App) -> Option<&'app PathBuf> {
+    fn selected_worktree<'app>(&self, cx: &'app App) -> Option<&'app PathBuf> {
         self.history.as_ref()?;
         let list = self.worktrees.read(cx);
         let ix = list.selected_index()?;
-        list.delegate().row(ix).map(|row| &row.value)
+        list.delegate().row(ix).map(Row::value)
     }
 }
 
@@ -417,4 +435,19 @@ impl Render for HistoryView {
             }))
             .child(body)
     }
+}
+
+fn ancestors(commits: &[CommitEntry], tip: Oid) -> HashSet<Oid> {
+    let parents: HashMap<_, _> =
+        commits.iter().map(|entry| (entry.id(), entry.parents())).collect();
+    let mut seen = HashSet::new();
+    let mut pending = vec![tip];
+    while let Some(id) = pending.pop() {
+        if seen.insert(id)
+            && let Some(ids) = parents.get(&id)
+        {
+            pending.extend(ids.iter().copied());
+        }
+    }
+    seen
 }

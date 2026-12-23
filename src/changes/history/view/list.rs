@@ -1,3 +1,6 @@
+use std::path::PathBuf;
+
+use git2::Oid;
 use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, IndexPath, h_flex, v_flex};
@@ -8,8 +11,10 @@ use gpui_kit::{
     Window, div,
 };
 
-use super::components::note;
-use super::row::Row;
+use crate::changes::history::view::panes::note;
+use crate::changes::labels;
+use crate::i18n;
+use crate::repository::{CommitEntry, CommitFile, RefEntry, WorktreeEntry};
 
 pub struct DockList<T> {
     rows: Vec<Row<T>>,
@@ -154,4 +159,133 @@ pub fn select_index<T: 'static>(
     list.set_selected_index(ix, window, cx);
     list.scroll_to_item(ix.unwrap_or_else(|| IndexPath::new(0)), ScrollStrategy::Top, window, cx);
     cx.notify();
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct RefKey {
+    name: SharedString,
+    kind: &'static str,
+}
+
+impl RefKey {
+    fn new(entry: &RefEntry) -> Self {
+        Self { name: entry.name().to_owned().into(), kind: entry.kind() }
+    }
+
+    pub fn name(&self) -> &SharedString {
+        &self.name
+    }
+
+    pub fn matches(&self, entry: &RefEntry) -> bool {
+        self.kind == entry.kind() && self.name.as_ref() == entry.name()
+    }
+}
+
+pub struct Row<T> {
+    key: SharedString,
+    value: T,
+    title: SharedString,
+    subtitle: Option<SharedString>,
+    trailing: Option<SharedString>,
+    search: String,
+    is_commit: bool,
+    is_merge: bool,
+}
+
+impl<T> Row<T> {
+    pub fn new(key: impl Into<SharedString>, value: T, title: impl Into<SharedString>) -> Self {
+        let title = title.into();
+        Self {
+            key: key.into(),
+            value,
+            search: title.to_lowercase(),
+            title,
+            subtitle: None,
+            trailing: None,
+            is_commit: false,
+            is_merge: false,
+        }
+    }
+
+    pub fn value(&self) -> &T {
+        &self.value
+    }
+
+    pub fn matches_query(&self, query: &str) -> bool {
+        self.search.contains(query)
+    }
+
+    fn subtitle(mut self, text: impl Into<SharedString>) -> Self {
+        let text = text.into();
+        self.search.push(' ');
+        self.search.push_str(&text.to_lowercase());
+        self.subtitle = Some(text);
+        self
+    }
+
+    fn trailing(mut self, text: impl Into<SharedString>) -> Self {
+        let text = text.into();
+        self.search.push(' ');
+        self.search.push_str(&text.to_lowercase());
+        self.trailing = Some(text);
+        self
+    }
+
+    fn accessibility_label(&self) -> SharedString {
+        match (&self.subtitle, &self.trailing) {
+            (Some(subtitle), Some(trailing)) => {
+                format!("{}, {subtitle}, {trailing}", self.title).into()
+            },
+            (Some(detail), None) | (None, Some(detail)) => {
+                format!("{}, {detail}", self.title).into()
+            },
+            (None, None) => self.title.clone(),
+        }
+    }
+}
+
+impl Row<Oid> {
+    pub fn commit(entry: &CommitEntry) -> Self {
+        let id = entry.id();
+        let hash = id.to_string();
+        let merge = entry.parents().len() > 1;
+        let age = i18n::relative_time(entry.time());
+        let kind = if merge { format!(" · {}", i18n::merge()) } else { String::new() };
+        let subject = if entry.summary().is_empty() { i18n::no_subject() } else { entry.summary() };
+        let mut row = Self::new(hash.clone(), id, subject.to_owned())
+            .subtitle(format!("{} · {age}{kind}", entry.author()))
+            .trailing(format!("{hash:.7}"));
+        row.search.push(' ');
+        row.search.push_str(&hash);
+        row.is_commit = true;
+        row.is_merge = merge;
+        row
+    }
+}
+
+impl Row<Option<RefKey>> {
+    pub fn reference(entry: &RefEntry) -> Self {
+        let key = RefKey::new(entry);
+        Self::new(format!("{}:{}", key.kind, key.name), Some(key), entry.name().to_owned())
+            .trailing(i18n::ref_kind(entry.kind()).to_owned())
+    }
+}
+
+impl Row<CommitFile> {
+    pub fn file(file: &CommitFile) -> Self {
+        let path = match file.previous_path() {
+            Some(old) => format!("{} → {}", old.display(), file.path().display()),
+            None => file.path().display().to_string(),
+        };
+        Self::new(format!("{:?}:{:?}", file.previous_path(), file.path()), file.clone(), path)
+            .trailing(i18n::status(file.status_label()).to_owned())
+    }
+}
+
+impl Row<PathBuf> {
+    pub fn worktree(entry: &WorktreeEntry) -> Self {
+        let path = entry.path();
+        Self::new(format!("{path:?}"), path.to_owned(), path.display().to_string())
+            .subtitle(labels::branch_label(entry.branch()))
+    }
 }
