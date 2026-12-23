@@ -1,5 +1,4 @@
 mod commands;
-mod diff_body;
 mod diff_ops;
 mod diff_patch;
 mod error;

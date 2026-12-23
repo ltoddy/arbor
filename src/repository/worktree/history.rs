@@ -6,7 +6,6 @@ use git2::{
 };
 use gpui_kit::component::diff::DiffFile;
 
-use crate::repository::ChangeGroup;
 use crate::repository::error::RepositoryError;
 use crate::repository::worktree::changes::{
     DISPLAY_CONTEXT_LINES, DiffBundle, PATCH_CONTEXT_LINES,
@@ -282,10 +281,6 @@ impl Worktree {
             .to_buf()
             .map_err(|source| RepositoryError::git("format full patch", error_path(), source))?;
         let display_text = patch_text(&display_buffer, entry);
-        let display_text = match display_diff.deltas().nth(ix) {
-            Some(delta) => self.rewrite_display_patch(display_text, ChangeGroup::Staged, &delta),
-            None => display_text,
-        };
         let files = DiffFile::parse(&display_text)
             .map_err(|source| RepositoryError::patch(error_path(), source))?;
         Ok(DiffBundle::new(files, display_text, operation_text, None))
