@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use git2::{Delta, Repository, Signature};
-use gpui_kit::component::diff::DiffMode;
+use gpui_kit::component::diff::{DiffMode, DiffSide};
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::test::{TestAppContextExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
@@ -83,16 +83,31 @@ async fn first_worktree_change_renders_the_diff(cx: &mut TestAppContext) {
     assert!(notified.get(), "mounting the first Diff should request a follow-up layout");
 
     cx.update_window(handle, |_, window, cx| {
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
         window.draw(cx).clear(cx);
-        let lines = window.find_all_by_role(Role::Label);
-        let original = lines.iter().find(|line| line.visible() && line.value() == Some("before"));
-        let modified = lines.iter().find(|line| line.visible() && line.value() == Some("after"));
+        let editors: Vec<_> = window
+            .find_all_by_role(Role::TextInput)
+            .into_iter()
+            .filter(|element| element.visible())
+            .collect();
         assert!(
-            original.zip(modified).is_some_and(|(original, modified)| {
-                original.bounds().right() < modified.bounds().left()
-            }),
+            editors.len() >= 2,
+            "expected two side-by-side split editors, got {}",
+            editors.len()
+        );
+        let left = editors.iter().min_by_key(|element| element.bounds().origin.x).unwrap();
+        let right = editors.iter().max_by_key(|element| element.bounds().origin.x).unwrap();
+        assert!(
+            left.bounds().right() <= right.bounds().left(),
             "the Diff should show both versions side by side"
         );
+        let diff_view = view.read(cx).diff_view.clone();
+        let original = diff_view.read(cx).continuous_text(DiffSide::Original, cx);
+        let modified = diff_view.read(cx).continuous_text(DiffSide::Modified, cx);
+        assert!(original.is_some_and(|text| text.contains("before")), "original side content");
+        assert!(modified.is_some_and(|text| text.contains("after")), "modified side content");
     })
     .expect("draw the follow-up frame");
 }

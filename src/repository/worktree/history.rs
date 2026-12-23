@@ -7,6 +7,9 @@ use git2::{
 use gpui_kit::component::diff::DiffFile;
 
 use crate::repository::error::RepositoryError;
+use crate::repository::worktree::changes::{
+    DISPLAY_CONTEXT_LINES, DiffBundle, PATCH_CONTEXT_LINES,
+};
 use crate::repository::worktree::{BranchKind, Worktree, delta_path, status_label};
 
 const HISTORY_LIMIT: usize = 500;
@@ -211,53 +214,60 @@ impl Worktree {
     pub fn commit_details(&self, id: Oid) -> Result<CommitDetails, RepositoryError> {
         let commit = self.find_commit(id)?;
         let diff = self
-            .commit_diff(&commit, None)
+            .commit_diff(&commit, None, PATCH_CONTEXT_LINES)
             .map_err(|source| RepositoryError::git("read commit changes", &self.root, source))?;
         let files = diff.deltas().filter_map(|delta| CommitFile::from_delta(&delta)).collect();
         Ok(CommitDetails::from_commit(&commit, files))
     }
 
-    pub fn commit_file_diff(
+    pub fn commit_file_diff_bundle(
         &self,
         id: Oid,
         entry: &CommitFile,
-    ) -> Result<Vec<DiffFile>, RepositoryError> {
+    ) -> Result<DiffBundle, RepositoryError> {
         let error_path = || self.root.join(entry.path());
         let commit = self.find_commit(id)?;
-        let diff = self
-            .commit_diff(&commit, Some(entry))
+        let operation_diff = self
+            .commit_diff(&commit, Some(entry), PATCH_CONTEXT_LINES)
             .map_err(|source| RepositoryError::git("read commit diff", error_path(), source))?;
-        let Some(ix) = diff.deltas().position(|delta| {
+        let display_diff =
+            self.commit_diff(&commit, Some(entry), DISPLAY_CONTEXT_LINES).map_err(|source| {
+                RepositoryError::git("read full commit diff", error_path(), source)
+            })?;
+        let Some(ix) = operation_diff.deltas().position(|delta| {
             delta.status() == entry.status
                 && delta_path(&delta) == Some(entry.path())
                 && entry
                     .previous_path()
                     .is_none_or(|previous| delta.old_file().path() == Some(previous))
         }) else {
-            return Ok(Vec::new());
+            return Ok(DiffBundle::new(Vec::new(), String::new(), String::new(), None));
         };
-        let Some(mut patch) = Patch::from_diff(&diff, ix)
+        let Some(mut operation_patch) = Patch::from_diff(&operation_diff, ix)
             .map_err(|source| RepositoryError::git("build patch", error_path(), source))?
         else {
-            return Ok(Vec::new());
+            return Ok(DiffBundle::new(Vec::new(), String::new(), String::new(), None));
         };
-        if entry.status == Delta::Typechange && patch.num_hunks() == 0 {
-            return Ok(Vec::new());
+        if entry.status == Delta::Typechange && operation_patch.num_hunks() == 0 {
+            return Ok(DiffBundle::new(Vec::new(), String::new(), String::new(), None));
         }
-        let buffer = patch
+        let operation_buffer = operation_patch
             .to_buf()
             .map_err(|source| RepositoryError::git("format patch", error_path(), source))?;
-        let display_bytes;
-        let bytes = if entry.path().to_str().is_none()
-            || entry.previous_path().is_some_and(|path| path.to_str().is_none())
-        {
-            display_bytes = decode_patch_path_bytes(&buffer);
-            &display_bytes[..]
-        } else {
-            &buffer[..]
+        let operation_text = patch_text(&operation_buffer, entry);
+
+        let Some(mut display_patch) = Patch::from_diff(&display_diff, ix)
+            .map_err(|source| RepositoryError::git("build full patch", error_path(), source))?
+        else {
+            return Ok(DiffBundle::new(Vec::new(), String::new(), operation_text, None));
         };
-        DiffFile::parse(&String::from_utf8_lossy(bytes))
-            .map_err(|source| RepositoryError::patch(error_path(), source))
+        let display_buffer = display_patch
+            .to_buf()
+            .map_err(|source| RepositoryError::git("format full patch", error_path(), source))?;
+        let display_text = patch_text(&display_buffer, entry);
+        let files = DiffFile::parse(&display_text)
+            .map_err(|source| RepositoryError::patch(error_path(), source))?;
+        Ok(DiffBundle::new(files, display_text, operation_text, None))
     }
 
     fn find_commit(&self, id: Oid) -> Result<Commit<'_>, RepositoryError> {
@@ -270,12 +280,17 @@ impl Worktree {
         &self,
         commit: &Commit<'_>,
         file: Option<&CommitFile>,
+        context_lines: u32,
     ) -> Result<Diff<'_>, git2::Error> {
         let tree = commit.tree()?;
         let parent_tree =
             if commit.parent_count() == 0 { None } else { Some(commit.parent(0)?.tree()?) };
         let mut options = DiffOptions::new();
-        options.include_typechange(true).old_prefix("a/")?.new_prefix("b/")?;
+        options
+            .context_lines(context_lines)
+            .include_typechange(true)
+            .old_prefix("a/")?
+            .new_prefix("b/")?;
         if let Some(file) = file {
             options.disable_pathspec_match(true).pathspec(file.path())?;
             if let Some(previous) = file.previous_path() {
@@ -390,6 +405,19 @@ impl Worktree {
 
 fn commit_author(commit: &Commit<'_>) -> String {
     String::from_utf8_lossy(commit.author().name_bytes()).into_owned()
+}
+
+fn patch_text(buffer: &[u8], entry: &CommitFile) -> String {
+    let decoded;
+    let bytes = if entry.path().to_str().is_none()
+        || entry.previous_path().is_some_and(|path| path.to_str().is_none())
+    {
+        decoded = decode_patch_path_bytes(buffer);
+        &decoded[..]
+    } else {
+        buffer
+    };
+    String::from_utf8_lossy(bytes).into_owned()
 }
 
 fn decode_patch_path_bytes(patch: &[u8]) -> Vec<u8> {

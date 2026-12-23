@@ -1,0 +1,348 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use gpui_kit::component::diff::{
+    DiffFile, DiffFileStatus, DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffState,
+};
+use gpui_kit::component::input::{Enter, Escape, InputEvent, InputState, Search};
+use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, Window, div,
+};
+
+use self::continuous::document::ContinuousDocument;
+use self::continuous::{ContinuousDiff, ContinuousSelection};
+use self::overview::UnifiedOverview;
+use crate::repository::{ChangeGroup, DiffBundle, DiffPatch};
+use crate::{i18n, theme};
+
+pub mod continuous;
+pub mod overview;
+pub mod tools;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffTarget {
+    pub path: PathBuf,
+    pub group: Option<ChangeGroup>,
+}
+
+impl DiffTarget {
+    pub fn new(path: PathBuf, group: Option<ChangeGroup>) -> Self {
+        Self { path, group }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum DiffViewEvent {
+    Changed,
+    FileIndexRequested { path: PathBuf, group: ChangeGroup },
+}
+
+impl DiffViewEvent {
+    pub fn changed() -> Self {
+        Self::Changed
+    }
+
+    pub fn file_index_requested(path: PathBuf, group: ChangeGroup) -> Self {
+        Self::FileIndexRequested { path, group }
+    }
+}
+
+pub struct DiffView {
+    state: Entity<DiffState>,
+    _state_subscription: Subscription,
+    root: PathBuf,
+    target: Option<DiffTarget>,
+    revision: u64,
+    mode: DiffMode,
+    patch: Arc<String>,
+    model: Option<Arc<DiffPatch>>,
+    overview: Option<Arc<UnifiedOverview>>,
+    continuous: Option<(Entity<ContinuousDiff>, Subscription)>,
+    tool_error: Option<String>,
+    selected_scope: Option<crate::repository::PatchScope>,
+    selection_snapshot: Option<DiffLineRange>,
+    selected_count: usize,
+    current_block: Option<usize>,
+    location: Option<DiffLinePosition>,
+    search_input: Entity<InputState>,
+    _search_subscription: Subscription,
+    search_open: bool,
+    search_revision: u64,
+    search_task: Option<Task<()>>,
+    matches: Vec<DiffLinePosition>,
+    match_index: Option<usize>,
+    write_task: Option<Task<()>>,
+}
+
+impl EventEmitter<DiffViewEvent> for DiffView {}
+
+impl DiffView {
+    pub fn new(state: Entity<DiffState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mode = state.read(cx).mode();
+        let search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(i18n::diff_search_placeholder()));
+        let search_subscription =
+            cx.subscribe(&search_input, |this, _entity, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.update_search(cx);
+                }
+            });
+        let state_subscription = cx.observe(&state, |this, _state, cx| {
+            this.on_state_changed(cx);
+        });
+        Self {
+            state,
+            _state_subscription: state_subscription,
+            root: PathBuf::new(),
+            target: None,
+            revision: 0,
+            mode,
+            patch: Arc::new(String::new()),
+            model: None,
+            overview: None,
+            continuous: None,
+            tool_error: None,
+            selected_scope: None,
+            selection_snapshot: None,
+            selected_count: 0,
+            current_block: None,
+            location: None,
+            search_input,
+            _search_subscription: search_subscription,
+            search_open: false,
+            search_revision: 0,
+            search_task: None,
+            matches: Vec::new(),
+            match_index: None,
+            write_task: None,
+        }
+    }
+
+    pub fn load(
+        &mut self,
+        root: PathBuf,
+        bundle: DiffBundle,
+        target: DiffTarget,
+        preserve_location: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.revision += 1;
+        self.root = root;
+        self.target = Some(target);
+        self.mode = self.state.read(cx).mode();
+        let preserved_location = preserve_location.then(|| self.location.clone()).flatten();
+        self.tool_error = None;
+        self.selected_scope = None;
+        self.selection_snapshot = None;
+        self.selected_count = 0;
+        self.current_block = None;
+        self.location = None;
+        self.clear_search_results();
+
+        let operation_patch = bundle.operation_patch().to_string();
+        self.patch = Arc::new(operation_patch);
+        self.model = if self.patch.is_empty() {
+            None
+        } else {
+            match DiffPatch::parse(&self.patch) {
+                Ok(model) => {
+                    if let Some(message) = model.partial_error() {
+                        self.tool_error = Some(i18n::partial_unavailable(message));
+                    }
+                    Some(Arc::new(model))
+                },
+                Err(error) => {
+                    self.tool_error = Some(i18n::partial_unavailable(error.to_string()));
+                    None
+                },
+            }
+        };
+
+        let display_patch = bundle.display_patch();
+        let parsed = if display_patch.as_bytes().contains(&0) {
+            None
+        } else {
+            git2::Diff::from_buffer(display_patch.as_bytes()).ok()
+        };
+        self.overview = parsed.as_ref().and_then(UnifiedOverview::from_diff).map(Arc::new);
+
+        let files = bundle.files().to_vec();
+        let document = match files.first() {
+            Some(file) if !requires_unified_view(file) => parsed
+                .as_ref()
+                .and_then(ContinuousDocument::from_diff)
+                .filter(|doc| {
+                    doc.row_count(DiffSide::Original) > 0 && doc.row_count(DiffSide::Modified) > 0
+                })
+                .map(Arc::new),
+            _ => None,
+        };
+        self.continuous = document.zip(files.first()).map(|(document, file)| {
+            let split = cx.new(|cx| ContinuousDiff::new(document, file, window, cx));
+            let subscription = cx.subscribe(
+                &split,
+                |this, _origin, selection: &Option<ContinuousSelection>, cx| {
+                    if this.split_entity().is_some() {
+                        this.set_split_selection(selection.as_ref(), cx);
+                    }
+                },
+            );
+            (split, subscription)
+        });
+
+        self.state.update(cx, |state, cx| state.set_files(files, cx));
+        self.sync_split_context(cx);
+
+        if let Some(position) = preserved_location {
+            self.set_location(position.clone(), cx);
+            self.reveal_position(position, cx);
+        } else {
+            self.current_block =
+                self.model.as_ref().filter(|model| !model.blocks().is_empty()).map(|_| 0);
+            if self.current_block.is_some() {
+                self.choose_block(0, cx);
+            }
+        }
+        self.update_search(cx);
+        cx.notify();
+    }
+
+    pub fn read_only(&self) -> bool {
+        self.target.as_ref().is_none_or(|target| target.group.is_none())
+    }
+
+    pub fn split_available(&self) -> bool {
+        self.continuous.is_some()
+    }
+
+    #[cfg(all(test, feature = "driver"))]
+    pub fn continuous_text(&self, side: DiffSide, cx: &gpui_kit::App) -> Option<String> {
+        self.continuous.as_ref().map(|(entity, _)| entity.read(cx).text(side).to_string())
+    }
+
+    pub fn block_count(&self) -> usize {
+        self.model.as_ref().map_or(0, |model| model.blocks().len())
+    }
+
+    pub fn request_file_index(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.target.as_ref() else {
+            return;
+        };
+        let Some(group) = target.group else {
+            return;
+        };
+        cx.emit(DiffViewEvent::file_index_requested(target.path.clone(), group));
+    }
+
+    pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self
+            .split_entity()
+            .map_or_else(|| self.state.focus_handle(cx), |split| split.focus_handle(cx));
+        focus.focus(window, cx);
+    }
+
+    pub fn split_entity(&self) -> Option<&Entity<ContinuousDiff>> {
+        self.continuous.as_ref().filter(|_| self.mode == DiffMode::Split).map(|(entity, _)| entity)
+    }
+
+    fn on_state_changed(&mut self, cx: &mut Context<Self>) {
+        let mode = self.state.read(cx).mode();
+        let mode_changed = mode != self.mode;
+        self.mode = mode;
+        if mode_changed {
+            self.sync_split_context(cx);
+            self.highlight_split_matches(cx);
+            if let Some(position) = self.location.clone() {
+                self.reveal_position(position, cx);
+            }
+        }
+        self.selection_changed(cx);
+        cx.notify();
+    }
+
+    fn sync_split_context(&self, cx: &mut gpui_kit::App) {
+        if let Some(split) = self.split_entity() {
+            let lines = self.state.read(cx).context_lines();
+            split.update(cx, |split, cx| split.set_context(lines, cx));
+        }
+    }
+
+    fn highlight_split_matches(&self, cx: &mut gpui_kit::App) {
+        if let Some(split) = self.split_entity() {
+            let active = self.match_index.and_then(|index| self.matches.get(index));
+            split.update(cx, |split, cx| {
+                split.highlight_matches(&self.matches, active, cx);
+            });
+        }
+    }
+
+    fn reveal_position(&self, position: DiffLinePosition, cx: &mut Context<Self>) {
+        if let Some(split) = self.split_entity() {
+            split.update(cx, |split, cx| split.reveal(&position, cx));
+        } else {
+            self.state.update(cx, |state, cx| state.scroll_to_line(position, cx));
+        }
+    }
+}
+
+fn requires_unified_view(file: &DiffFile) -> bool {
+    file.is_binary()
+        || matches!(
+            file.status(),
+            DiffFileStatus::Added
+                | DiffFileStatus::Deleted
+                | DiffFileStatus::Conflicted
+                | DiffFileStatus::Unchanged
+        )
+}
+
+impl Render for DiffView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = self.render_document(cx);
+        let error = self.tool_error.clone();
+        v_flex()
+            .id("arbor-diff-view")
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .bg(theme::editor_surface(cx))
+            .text_color(theme::editor_foreground(cx))
+            .capture_action(cx.listener(|this, _: &Search, window, cx| {
+                this.show_search(window, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(|this, action: &Enter, window, cx| {
+                if !action.secondary
+                    && this.search_open
+                    && this.search_input.focus_handle(cx).is_focused(window)
+                {
+                    this.move_match(action.shift, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                if this.search_open {
+                    this.close_search(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .when(self.search_open, |view| view.child(self.render_search(window, cx)))
+            .when_some(error, |view, error| {
+                view.child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .text_sm()
+                        .text_color(cx.theme().danger)
+                        .whitespace_normal()
+                        .child(error),
+                )
+            })
+            .child(div().flex_1().min_w_0().min_h_0().child(body))
+            .when(self.location.is_some(), |view| view.child(self.render_selection_status(cx)))
+    }
+}

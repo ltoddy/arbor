@@ -2,10 +2,7 @@ use std::fmt::Display;
 use std::mem;
 
 use gpui_kit::component::button::{Button, ButtonGroup};
-use gpui_kit::component::diff::{
-    Diff, DiffChangeIndicator, DiffFile, DiffHoverHighlight, DiffHunkSeparator, DiffMode, DiffSide,
-    DiffState,
-};
+use gpui_kit::component::diff::{DiffMode, DiffSide};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _, StyledExt as _,
@@ -19,7 +16,7 @@ use gpui_kit::{
 use crate::changes::path::diff_path;
 use crate::changes::view::ChangesView;
 use crate::repository::ChangeGroup;
-use crate::{i18n, settings, theme};
+use crate::{i18n, theme};
 
 #[derive(Default)]
 pub enum PatchStatus {
@@ -79,7 +76,11 @@ impl PatchStatus {
 }
 
 impl ChangesView {
-    pub fn diff_panel(&mut self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub fn diff_panel(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let surface = theme::editor_surface(cx);
         let panel = theme::panel(surface).id("diff-panel").test_support();
         let selection: Option<(SharedString, SharedString, SharedString)> =
@@ -116,24 +117,7 @@ impl ChangesView {
             });
         }
         let body = match &self.patch_status {
-            PatchStatus::Ready { .. } => {
-                let text_patch = self
-                    .diff
-                    .read(cx)
-                    .files()
-                    .iter()
-                    .any(|file: &DiffFile| file.additions() > 0 || file.deletions() > 0);
-                Diff::new(&self.diff)
-                    .size_full()
-                    .bg(surface)
-                    .text_color(theme::editor_foreground(cx))
-                    .header_visible(!text_patch)
-                    .soft_wrap(settings::wrap_diff_lines(cx))
-                    .hunk_separator(DiffHunkSeparator::LineInfo)
-                    .change_indicator(DiffChangeIndicator::Signs)
-                    .hover_highlight(DiffHoverHighlight::Line)
-                    .into_any_element()
-            },
+            PatchStatus::Ready { .. } => self.diff_view.clone().into_any_element(),
             PatchStatus::Loading => {
                 message_panel(i18n::reading_changes(), "", cx).into_any_element()
             },
@@ -183,14 +167,30 @@ impl ChangesView {
             )
     }
 
-    fn diff_toolbar(&self, cx: &Context<Self>) -> Div {
+    fn diff_toolbar(&mut self, cx: &mut Context<Self>) -> Div {
         let file_position = self.file_position(cx);
         let state = self.diff.read(cx);
         let mode = state.mode();
+        let block_count = self.diff_view.read(cx).block_count();
+        let split_available = self.diff_view.read(cx).split_available();
+        let read_only = self.diff_view.read(cx).read_only();
         let navigable = self.patch_status.is_ready()
             && state.files().iter().any(|file| file.additions() > 0 || file.deletions() > 0);
         let differences =
             state.files().iter().map(|file| file.additions() + file.deletions()).sum::<usize>();
+        let block_selector = self.diff_view.update(cx, |view, cx| view.block_selector(cx));
+        let file_index_button = (!read_only).then(|| {
+            let stage =
+                self.selected.as_ref().is_some_and(|file| file.group() == ChangeGroup::Unstaged);
+            let label = if stage { i18n::stage_file() } else { i18n::unstage_file() };
+            theme::toolbar_button("diff-file-index", cx)
+                .small()
+                .label(label)
+                .disabled(!navigable)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.diff_view.update(cx, |view, cx| view.request_file_index(window, cx));
+                }))
+        });
         let controls = if self.missing_diff_side().is_some() {
             div()
                 .flex_shrink_0()
@@ -202,10 +202,17 @@ impl ChangesView {
         } else {
             ButtonGroup::new("diff-mode")
                 .small()
-                .child(Button::new("split").label(i18n::split()).selected(mode == DiffMode::Split))
+                .child(
+                    Button::new("split")
+                        .label(i18n::split())
+                        .tooltip(i18n::split_diff())
+                        .selected(mode == DiffMode::Split)
+                        .disabled(!split_available),
+                )
                 .child(
                     Button::new("unified")
                         .label(i18n::unified())
+                        .tooltip(i18n::unified_diff())
                         .selected(mode == DiffMode::Unified),
                 )
                 .on_click(cx.listener(|this, selected: &Vec<usize>, _, cx| {
@@ -231,22 +238,36 @@ impl ChangesView {
             .child(
                 theme::toolbar_button("previous-change", cx)
                     .small()
-                    .label(i18n::previous())
-                    .tooltip(i18n::previous_change())
-                    .disabled(!navigable)
+                    .icon(IconName::ChevronUp)
+                    .accessibility_label(i18n::previous_block())
+                    .tooltip(i18n::previous_block())
+                    .disabled(block_count == 0)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.diff.update(cx, DiffState::previous_change)
+                        this.diff_view.update(cx, |view, cx| view.move_block(true, cx));
                     })),
             )
             .child(
                 theme::toolbar_button("next-change", cx)
                     .small()
-                    .label(i18n::next())
-                    .tooltip(i18n::next_change())
+                    .icon(IconName::ChevronDown)
+                    .accessibility_label(i18n::next_block())
+                    .tooltip(i18n::next_block())
+                    .disabled(block_count == 0)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.diff_view.update(cx, |view, cx| view.move_block(false, cx));
+                    })),
+            )
+            .child(block_selector)
+            .child(
+                theme::toolbar_button("search-diff", cx)
+                    .small()
+                    .icon(IconName::Search)
+                    .accessibility_label(i18n::search_diff())
+                    .tooltip(i18n::search_diff_tip())
                     .disabled(!navigable)
-                    .on_click(
-                        cx.listener(|this, _, _, cx| this.diff.update(cx, DiffState::next_change)),
-                    ),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.diff_view.update(cx, |view, cx| view.show_search(window, cx));
+                    })),
             )
             .children(file_position.map(|(position, total)| {
                 let (previous, next) = adjacent_positions(position, total);
@@ -298,6 +319,7 @@ impl ChangesView {
                     .text_color(cx.theme().muted_foreground)
                     .children(navigable.then(|| i18n::changed_lines(differences))),
             )
+            .children(file_index_button)
             .child(controls)
     }
 

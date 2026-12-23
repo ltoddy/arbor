@@ -6,7 +6,8 @@
 
 ---
 
-![截图](assets/screenshot.png)
+![截图 light](assets/screenshot-light.png)
+![截图 dark](assets/screenshot-dark.png)
 
 ## 安装
 

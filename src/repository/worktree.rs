@@ -8,7 +8,7 @@ mod changes;
 mod history;
 mod watch;
 
-pub use self::changes::{ChangeGroup, FileChange, RepositorySnapshot};
+pub use self::changes::{ChangeGroup, DiffBundle, FileChange, RepositorySnapshot};
 pub use self::history::{CommitDetails, CommitEntry, CommitFile, History, RefEntry, WorktreeEntry};
 pub use self::watch::{RepositoryWatch, WatchChanges};
 

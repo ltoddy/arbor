@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use git2::{Delta, Oid};
 use gpui_kit::component::button::Button;
-use gpui_kit::component::diff::{DiffFile, DiffMode, DiffSide, DiffState};
+use gpui_kit::component::diff::{DiffMode, DiffSide, DiffState};
 use gpui_kit::component::list::{List, ListEvent, ListState};
 use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::spinner::Spinner;
@@ -24,13 +24,14 @@ use crate::changes::actions::{
     OpenRepository, RefreshChanges, ToggleChangesSidebar, ToggleHistoryPanel,
 };
 use crate::changes::commit_panel::{CommitPanel, CommitPanelEvent};
+use crate::changes::diff::{DiffTarget, DiffView, DiffViewEvent};
 use crate::changes::file_list::FileList;
 use crate::changes::history::{HistoryEvent, HistoryView};
 use crate::changes::labels::branch_label;
 use crate::i18n;
 use crate::repository::{
-    ChangeGroup, CommitFile, FileChange, GitWorktree, RepositoryError, RepositorySnapshot,
-    RepositoryWatch, WatchChanges, Worktree,
+    ChangeGroup, CommitFile, DiffBundle, FileChange, GitWorktree, RepositoryError,
+    RepositorySnapshot, RepositoryWatch, WatchChanges, Worktree,
 };
 use crate::settings::{self, OpenSettings};
 use crate::theme::{self, PANEL_HALF_GAP};
@@ -41,7 +42,7 @@ mod tests;
 
 use self::diff_pane::PatchStatus;
 
-type PatchReadResult = Result<(Vec<DiffFile>, Option<u64>), RepositoryError>;
+type PatchReadResult = Result<DiffBundle, RepositoryError>;
 
 pub struct ChangesView {
     repository: Option<Rc<RepositorySnapshot>>,
@@ -58,9 +59,11 @@ pub struct ChangesView {
     _commit_subscription: Subscription,
     files: Entity<ListState<FileList>>,
     diff: Entity<DiffState>,
+    diff_view: Entity<DiffView>,
     preferred_diff_mode: DiffMode,
     focus: FocusHandle,
     _list_subscription: Subscription,
+    _diff_subscription: Subscription,
     _appearance_subscription: Subscription,
     picker_task: Option<Task<()>>,
     repository_read: Option<RepositoryRead>,
@@ -69,6 +72,7 @@ pub struct ChangesView {
     index_task: Option<Task<()>>,
     repository_error: Option<String>,
     patch_status: PatchStatus,
+    patch_bundle: Option<DiffBundle>,
 }
 
 struct RepositoryRead {
@@ -87,14 +91,37 @@ impl ChangesView {
         let files = cx.new(|cx| ListState::new(FileList::default(), window, cx).searchable(false));
         let _ = files.read(cx).focus_handle(cx).tab_stop(true);
         let preferred_diff_mode = DiffMode::Split;
-        let diff = cx.new(|cx| DiffState::new([], cx).with_mode(preferred_diff_mode));
+        let diff = cx.new(|cx| {
+            DiffState::new([], cx).with_mode(preferred_diff_mode).with_context_lines(None)
+        });
+        let diff_view = cx.new(|cx| DiffView::new(diff.clone(), window, cx));
+        let diff_subscription =
+            cx.subscribe_in(&diff_view, window, |this, _, event, window, cx| match event {
+                DiffViewEvent::Changed => this.refresh(window, cx),
+                DiffViewEvent::FileIndexRequested { path, group, .. } => {
+                    let file = this
+                        .repository
+                        .as_ref()
+                        .and_then(|repository| {
+                            repository.changes().iter().find(|change| {
+                                change.path() == path.as_path() && change.group() == *group
+                            })
+                        })
+                        .cloned();
+                    if let Some(file) = file {
+                        this.set_included(&file, window, cx);
+                    }
+                },
+            });
         let history = cx.new(|cx| HistoryView::new(window, cx));
         let history_subscription =
             cx.subscribe_in(&history, window, |this, _, event, window, cx| match event {
                 HistoryEvent::OpenWorktree(path) if !this.repository_busy(cx) => {
                     this.load_repository(path, window, cx);
                 },
-                HistoryEvent::OpenDiff(id, file) => this.select_commit_file(*id, file.clone(), cx),
+                HistoryEvent::OpenDiff(id, file) => {
+                    this.select_commit_file(*id, file.clone(), window, cx)
+                },
                 HistoryEvent::OpenWorktree(_) => {},
             });
         let commit_panel = cx.new(|cx| CommitPanel::new(window, cx));
@@ -111,7 +138,7 @@ impl ChangesView {
             cx.subscribe_in(&files, window, |this, list, event, window, cx| match *event {
                 ListEvent::Select(ix) | ListEvent::Confirm(ix) => {
                     if let Some(file) = list.read(cx).delegate().file(ix) {
-                        this.select_file(file.clone(), cx);
+                        this.select_file(file.clone(), window, cx);
                     }
                 },
                 ListEvent::Cancel => {
@@ -140,9 +167,11 @@ impl ChangesView {
             _commit_subscription: commit_subscription,
             files,
             diff,
+            diff_view,
             preferred_diff_mode,
             focus,
             _list_subscription: subscription,
+            _diff_subscription: diff_subscription,
             _appearance_subscription: window.observe_window_appearance(|window, cx| {
                 settings::sync_appearance(window.appearance(), cx);
             }),
@@ -153,6 +182,7 @@ impl ChangesView {
             index_task: None,
             repository_error: None,
             patch_status: PatchStatus::default(),
+            patch_bundle: None,
         };
         if let Some(path) = path {
             view.load_repository(path, window, cx);
@@ -391,6 +421,7 @@ impl ChangesView {
             if !same_repository || selection_changed {
                 self.patch_task = None;
                 self.patch_status = PatchStatus::default();
+                self.patch_bundle = None;
                 self.diff.update(cx, |state, cx| state.set_files([], cx));
             }
             return;
@@ -402,7 +433,7 @@ impl ChangesView {
             || selection_changed
             || changes.is_none_or(|event| event.affects_diff(file))
         {
-            self.reload_selected_patch(cx);
+            self.reload_selected_patch(window, cx);
         }
     }
 
@@ -433,37 +464,40 @@ impl ChangesView {
         selected
     }
 
-    fn select_file(&mut self, file: FileChange, cx: &mut Context<Self>) {
+    fn select_file(&mut self, file: FileChange, window: &mut Window, cx: &mut Context<Self>) {
         if self.historical_diff.is_none() && self.selected.as_ref() == Some(&file) {
             return;
         }
         self.historical_diff = None;
         self.selected = Some(file);
         self.patch_status = PatchStatus::loading();
-        self.reload_selected_patch(cx);
+        self.reload_selected_patch(window, cx);
     }
 
-    fn reload_selected_patch(&mut self, cx: &mut Context<Self>) {
+    fn reload_selected_patch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(repository), Some(file)) = (&self.repository, &self.selected) else { return };
         let root = repository.root().to_owned();
         let file = file.clone();
-        let read = cx.background_spawn(async move {
-            Worktree::open(&root)?
-                .change_diff(&file)
-                .map(|(files, fingerprint)| (files, Some(fingerprint)))
-        });
-        self.load_patch(read, cx);
+        let read =
+            cx.background_spawn(async move { Worktree::open(&root)?.change_diff_bundle(&file) });
+        self.load_patch(read, window, cx);
     }
 
-    fn select_commit_file(&mut self, id: Oid, file: CommitFile, cx: &mut Context<Self>) {
+    fn select_commit_file(
+        &mut self,
+        id: Oid,
+        file: CommitFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(repository) = &self.repository else { return };
         let root = repository.root().to_owned();
         self.historical_diff = Some((id, file.clone()));
         self.patch_status = PatchStatus::loading();
         let read = cx.background_spawn(async move {
-            Worktree::discover(&root)?.commit_file_diff(id, &file).map(|files| (files, None))
+            Worktree::discover(&root)?.commit_file_diff_bundle(id, &file)
         });
-        self.load_patch(read, cx);
+        self.load_patch(read, window, cx);
     }
 
     fn missing_diff_side(&self) -> Option<DiffSide> {
@@ -490,13 +524,18 @@ impl ChangesView {
         }
     }
 
-    fn load_patch(&mut self, read: Task<PatchReadResult>, cx: &mut Context<Self>) {
+    fn load_patch(
+        &mut self,
+        read: Task<PatchReadResult>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.sync_diff_mode(cx);
-        self.patch_task = Some(cx.spawn(async move |this, cx| {
+        self.patch_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = read.await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.patch_task = None;
-                this.install_patch(result, cx);
+                this.install_patch(result, window, cx);
             });
         }));
         if self.patch_status.is_loading() {
@@ -504,33 +543,46 @@ impl ChangesView {
         }
     }
 
-    fn install_patch(&mut self, result: PatchReadResult, cx: &mut Context<Self>) {
+    fn install_patch(
+        &mut self,
+        result: PatchReadResult,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.patch_status = match result {
-            Ok((files, fingerprint)) if !files.is_empty() => {
+            Ok(bundle) if !bundle.files().is_empty() => {
+                let fingerprint = bundle.fingerprint();
                 let preserve_viewport = self.patch_status.is_ready();
                 if fingerprint.is_some() && self.patch_status.fingerprint() == fingerprint {
                     return;
                 }
-                self.diff.update(cx, |state, cx| {
-                    let anchors = if preserve_viewport {
-                        [DiffSide::Modified, DiffSide::Original]
-                            .map(|side| state.top_visible_line(side))
-                    } else {
-                        [None, None]
-                    };
-                    state.set_files(files, cx);
-                    if let Some(anchor) =
-                        anchors.into_iter().flatten().find(|line| state.has_line(line))
-                    {
-                        state.scroll_to_line(anchor, cx);
-                    }
-                });
+                self.patch_bundle = Some(bundle.clone());
+                let target = self.diff_target();
+                if let (Some(root), Some(target)) =
+                    (self.repository.as_ref().map(|r| r.root().to_path_buf()), target)
+                {
+                    self.diff_view.update(cx, |view, cx| {
+                        view.load(root, bundle, target, preserve_viewport, window, cx);
+                    });
+                }
                 self.patch_status.ready(fingerprint)
             },
-            Ok(_) => PatchStatus::unavailable(),
+            Ok(bundle) => {
+                self.patch_bundle = Some(bundle);
+                PatchStatus::unavailable()
+            },
             Err(error) => PatchStatus::error(&error),
         };
         cx.notify();
+    }
+
+    fn diff_target(&self) -> Option<DiffTarget> {
+        if let Some((_, file)) = &self.historical_diff {
+            return Some(DiffTarget::new(file.path().to_path_buf(), None));
+        }
+        self.selected
+            .as_ref()
+            .map(|file| DiffTarget::new(file.path().to_path_buf(), Some(file.group())))
     }
 
     fn file_position(&self, cx: &App) -> Option<(usize, usize)> {
@@ -555,7 +607,7 @@ impl ChangesView {
             Some(file)
         });
         if let Some(file) = file {
-            self.select_file(file, cx);
+            self.select_file(file, window, cx);
         }
     }
 

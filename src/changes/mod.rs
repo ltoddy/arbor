@@ -1,5 +1,6 @@
 mod actions;
 mod commit_panel;
+mod diff;
 mod file_list;
 mod history;
 mod labels;

@@ -7,6 +7,9 @@ use gpui_kit::component::diff::DiffFile;
 use crate::repository::error::RepositoryError;
 use crate::repository::worktree::{BranchKind, Worktree, delta_path, status_label};
 
+pub const PATCH_CONTEXT_LINES: u32 = 3;
+pub const DISPLAY_CONTEXT_LINES: u32 = 1_000_000;
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct RepositorySnapshot {
     root: PathBuf,
@@ -49,6 +52,41 @@ pub struct FileChange {
     group: ChangeGroup,
     status: Delta,
     previous_path: Option<PathBuf>,
+}
+
+#[derive(Clone)]
+pub struct DiffBundle {
+    files: Vec<DiffFile>,
+    display_patch: String,
+    operation_patch: String,
+    fingerprint: Option<u64>,
+}
+
+impl DiffBundle {
+    pub fn new(
+        files: Vec<DiffFile>,
+        display_patch: String,
+        operation_patch: String,
+        fingerprint: Option<u64>,
+    ) -> Self {
+        Self { files, display_patch, operation_patch, fingerprint }
+    }
+
+    pub fn files(&self) -> &[DiffFile] {
+        &self.files
+    }
+
+    pub fn display_patch(&self) -> &str {
+        &self.display_patch
+    }
+
+    pub fn operation_patch(&self) -> &str {
+        &self.operation_patch
+    }
+
+    pub fn fingerprint(&self) -> Option<u64> {
+        self.fingerprint
+    }
 }
 
 impl FileChange {
@@ -137,18 +175,20 @@ impl Worktree {
         Ok(RepositorySnapshot::new(self.root, branch, has_commit, changes))
     }
 
-    pub fn change_diff(
-        &self,
-        change: &FileChange,
-    ) -> Result<(Vec<DiffFile>, u64), RepositoryError> {
+    pub fn change_diff_bundle(&self, change: &FileChange) -> Result<DiffBundle, RepositoryError> {
         let error_path = || self.root.join(change.path());
         check_diff_status(change.status, error_path)?;
-        let diff = self
-            .diff_change(change)
+        let operation_diff = self
+            .diff_change(change, PATCH_CONTEXT_LINES)
             .map_err(|source| RepositoryError::git("read diff", error_path(), source))?;
+        let display_diff = self
+            .diff_change(change, DISPLAY_CONTEXT_LINES)
+            .map_err(|source| RepositoryError::git("read full diff", error_path(), source))?;
         let mut files = Vec::new();
+        let mut operation_patch = String::new();
+        let mut display_patch = String::new();
         let mut fingerprint = DefaultHasher::new();
-        for (ix, delta) in diff.deltas().enumerate() {
+        for (ix, delta) in operation_diff.deltas().enumerate() {
             if delta_path(&delta) != Some(change.path()) {
                 continue;
             }
@@ -159,7 +199,7 @@ impl Worktree {
             {
                 continue;
             }
-            let Some(mut patch) = Patch::from_diff(&diff, ix)
+            let Some(mut patch) = Patch::from_diff(&operation_diff, ix)
                 .map_err(|source| RepositoryError::git("build patch", error_path(), source))?
             else {
                 continue;
@@ -170,19 +210,37 @@ impl Worktree {
             let buffer = patch
                 .to_buf()
                 .map_err(|source| RepositoryError::git("format patch", error_path(), source))?;
-            let patch = String::from_utf8_lossy(&buffer);
-            patch.hash(&mut fingerprint);
+            let operation_text = String::from_utf8_lossy(&buffer);
+            operation_text.hash(&mut fingerprint);
+            operation_patch.push_str(&operation_text);
+
+            let Some(mut display_patch_handle) = Patch::from_diff(&display_diff, ix)
+                .map_err(|source| RepositoryError::git("build full patch", error_path(), source))?
+            else {
+                continue;
+            };
+            let display_buffer = display_patch_handle.to_buf().map_err(|source| {
+                RepositoryError::git("format full patch", error_path(), source)
+            })?;
+            let display_text = String::from_utf8_lossy(&display_buffer);
+            display_text.hash(&mut fingerprint);
+            display_patch.push_str(&display_text);
             files.extend(
-                DiffFile::parse(&patch)
+                DiffFile::parse(&display_text)
                     .map_err(|source| RepositoryError::patch(error_path(), source))?,
             );
         }
-        Ok((files, fingerprint.finish()))
+        Ok(DiffBundle::new(files, display_patch, operation_patch, Some(fingerprint.finish())))
     }
 
-    fn diff_change(&self, change: &FileChange) -> Result<Diff<'_>, git2::Error> {
+    fn diff_change(
+        &self,
+        change: &FileChange,
+        context_lines: u32,
+    ) -> Result<Diff<'_>, git2::Error> {
         let mut options = DiffOptions::new();
         options
+            .context_lines(context_lines)
             .update_index(false)
             .include_typechange(true)
             .disable_pathspec_match(true)

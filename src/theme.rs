@@ -75,7 +75,11 @@ pub fn disabled_input_surface(cx: &App) -> Hsla {
 }
 
 pub fn editor_surface(cx: &App) -> Hsla {
-    cx.theme().highlight_theme.style.editor_background.unwrap_or(cx.theme().background)
+    editor_surface_theme(cx.theme())
+}
+
+pub fn editor_surface_theme(theme: &Theme) -> Hsla {
+    theme.highlight_theme.style.editor_background.unwrap_or(theme.background)
 }
 
 pub fn editor_foreground(cx: &App) -> Hsla {
