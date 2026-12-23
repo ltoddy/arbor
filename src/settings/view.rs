@@ -124,7 +124,7 @@ impl SettingsView {
         )
     }
 
-    fn preview(&self, cx: &mut Context<Self>) {
+    fn preview(&self, cx: &mut App) {
         if !self.saving {
             preview(self.preferences(cx), cx);
         }
@@ -440,8 +440,7 @@ impl SelectItem for FontSize {
 
 type FontSelect = SelectState<SearchableVec<FontChoice>>;
 
-fn font_index(choices: &[FontChoice], family: Option<impl AsRef<str>>) -> IndexPath {
-    let family: Option<&str> = family.as_ref().map(|value| value.as_ref());
+fn font_index(choices: &[FontChoice], family: Option<&str>) -> IndexPath {
     let ix = choices.iter().position(|choice| choice.family.as_deref() == family).unwrap_or(0);
     IndexPath::default().row(ix)
 }

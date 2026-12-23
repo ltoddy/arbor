@@ -72,7 +72,7 @@ impl ChangesView {
         let history_subscription =
             cx.subscribe_in(&history, window, |this, _, event, window, cx| match event {
                 HistoryEvent::OpenWorktree(path) if !this.repository_busy(cx) => {
-                    this.load_repository(path.clone(), window, cx);
+                    this.load_repository(path, window, cx);
                 },
                 HistoryEvent::OpenDiff(id, file) => this.select_commit_file(*id, file.clone(), cx),
                 HistoryEvent::OpenWorktree(_) => {},
@@ -152,12 +152,12 @@ impl ChangesView {
         cx.notify();
     }
 
-    pub fn set_included(&mut self, file: FileChange, window: &Window, cx: &mut Context<Self>) {
+    pub fn set_included(&mut self, file: &FileChange, window: &Window, cx: &mut Context<Self>) {
         if self.repository_busy(cx) || !file.is_includable() {
             return;
         }
         let Some(repository) = &self.repository else { return };
-        if !repository.changes().contains(&file) {
+        if !repository.changes().contains(file) {
             return;
         }
         let group = match file.group() {
@@ -165,10 +165,10 @@ impl ChangesView {
             ChangeGroup::Unstaged => ChangeGroup::Staged,
         };
         let root = repository.root().to_owned();
-        let command =
-            cx.background_spawn(
-                async move { GitWorktree::open(&root)?.set_included(&[file], group) },
-            );
+        let file = file.clone();
+        let command = cx.background_spawn(async move {
+            GitWorktree::open(root)?.set_included(std::iter::once(&file), group)
+        });
         self.commit_panel.update(cx, |panel, cx| panel.show_error(None, cx));
         self.index_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = command.await;
@@ -223,8 +223,13 @@ impl ChangesView {
         }
     }
 
-    fn load_repository(&mut self, path: PathBuf, window: &Window, cx: &mut Context<Self>) {
-        self.read_repository(path, None, window, cx);
+    fn load_repository(
+        &mut self,
+        path: impl Into<PathBuf>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.read_repository(path.into(), None, window, cx);
     }
 
     fn read_repository(
@@ -335,8 +340,7 @@ impl ChangesView {
         let same_repository =
             self.repository.as_ref().is_some_and(|previous| previous.root() == repository.root());
         if changes.is_none_or(WatchChanges::affects_history) {
-            let root = repository.root().to_owned();
-            self.history.update(cx, |history, cx| history.load(root, window, cx));
+            self.history.update(cx, |history, cx| history.load(repository.root(), window, cx));
         }
         let selected = if changes.is_some() && self.repository.as_deref() == Some(&repository) {
             self.selected.clone()

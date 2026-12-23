@@ -119,27 +119,27 @@ impl Worktree {
                     return;
                 }
                 let mut changes = batch.lock().expect("repository watch batch lock poisoned");
-                filter.paths.record(event, &mut changes);
+                filter.paths.record(&event, &mut changes);
                 if !changes.is_empty() {
                     let _ = send.try_send(());
                 }
             }
         };
         let watcher: Box<dyn Watcher + Send> =
-            match start::<RecommendedWatcher>(&roots, handler(), Config::default()) {
+            match start::<RecommendedWatcher>(roots.clone(), handler(), Config::default()) {
                 Ok(watcher) => Box::new(watcher),
                 Err(_) => {
                     let config =
                         Config::default().with_poll_interval(RepositoryWatch::POLL_INTERVAL);
-                    Box::new(start::<PollWatcher>(&roots, handler(), config)?)
+                    Box::new(start::<PollWatcher>(roots, handler(), config)?)
                 },
             };
         Ok(RepositoryWatch::new(watcher, executor, signal, pending))
     }
 }
 
-fn start<W: Watcher>(
-    paths: &[PathBuf],
+fn start<'path, W: Watcher>(
+    paths: impl IntoIterator<Item = &'path Path>,
     handler: impl EventHandler,
     config: Config,
 ) -> notify::Result<W> {
@@ -266,17 +266,19 @@ impl WatchPaths {
         })
     }
 
-    fn roots(&self) -> Vec<PathBuf> {
-        let mut roots = vec![self.root.clone()];
-        for path in [&self.common_dir, &self.git_dir] {
-            if !roots.iter().any(|root| path.starts_with(root)) {
-                roots.push(path.clone());
+    fn roots(&self) -> impl Iterator<Item = &Path> + Clone {
+        let mut roots = [self.root.as_path(); 3];
+        let mut len = 1;
+        for path in [self.common_dir.as_path(), self.git_dir.as_path()] {
+            if !roots[..len].iter().any(|root| path.starts_with(root)) {
+                roots[len] = path;
+                len += 1;
             }
         }
-        roots
+        roots.into_iter().take(len)
     }
 
-    fn record(&self, event: Event, changes: &mut WatchChanges) {
+    fn record(&self, event: &Event, changes: &mut WatchChanges) {
         if event.need_rescan() || event.paths.is_empty() && !event.kind.is_access() {
             changes.diff = true;
             changes.history = true;

@@ -27,8 +27,8 @@ pub enum HistoryEvent {
 }
 
 impl HistoryEvent {
-    fn open_worktree(path: PathBuf) -> Self {
-        Self::OpenWorktree(path)
+    fn open_worktree(path: impl Into<PathBuf>) -> Self {
+        Self::OpenWorktree(path.into())
     }
 
     fn open_diff(id: Oid, file: CommitFile) -> Self {
@@ -155,7 +155,8 @@ impl HistoryView {
                 if let ListEvent::Confirm(ix) = *event
                     && let Some(row) = list.read(cx).delegate().row(ix)
                 {
-                    cx.emit(HistoryEvent::open_worktree(row.value().clone()));
+                    let event = HistoryEvent::open_worktree(row.value());
+                    cx.emit(event);
                 }
                 cx.notify();
             }),
@@ -184,7 +185,8 @@ impl HistoryView {
         }
     }
 
-    pub fn load(&mut self, root: PathBuf, window: &Window, cx: &mut Context<Self>) {
+    pub fn load(&mut self, root: impl Into<PathBuf>, window: &Window, cx: &mut Context<Self>) {
+        let root = root.into();
         if self.root.as_ref() != Some(&root) {
             self.root = Some(root.clone());
             self.history = None;
@@ -229,10 +231,9 @@ impl HistoryView {
             self.selected_ref = None;
         }
         let refs = std::iter::once(Row::new("all-refs", None, i18n::all_refs()))
-            .chain(history.refs().iter().map(Row::reference))
-            .collect();
-        let commits = history.commits().iter().map(Row::commit).collect();
-        let worktrees = history.worktrees().iter().map(Row::worktree).collect();
+            .chain(history.refs().iter().map(Row::reference));
+        let commits = history.commits().iter().map(Row::commit);
+        let worktrees = history.worktrees().iter().map(Row::worktree);
         self.refs.update(cx, |list, _| {
             *list.delegate_mut() = DockList::new(refs, i18n::no_matching_refs())
         });
@@ -248,7 +249,7 @@ impl HistoryView {
             let delegate = DockList::new(worktrees, i18n::no_worktrees());
             let ix = previous
                 .and_then(|path| delegate.index_of(path))
-                .or_else(|| self.root.as_ref().and_then(|path| delegate.index_of(path)))
+                .or_else(|| self.root.as_deref().and_then(|path| delegate.index_of(path)))
                 .or_else(|| delegate.row(IndexPath::new(0)).map(|_| IndexPath::new(0)));
             *list.delegate_mut() = delegate;
             select_index(list, ix, window, cx);
@@ -313,7 +314,7 @@ impl HistoryView {
         self.detail_generation += 1;
         self.details = Details::default();
         self.files.update(cx, |list, cx| {
-            *list.delegate_mut() = DockList::new(Vec::new(), i18n::no_changed_files());
+            *list.delegate_mut() = DockList::new([], i18n::no_changed_files());
             select_index(list, None, window, cx);
         });
         if let (Some(id), Some(root)) = (id, self.root.clone()) {
@@ -330,7 +331,7 @@ impl HistoryView {
                     this.detail_task = None;
                     this.details = match result {
                         Ok(details) => {
-                            let rows = details.files().iter().map(Row::file).collect();
+                            let rows = details.files().iter().map(Row::file);
                             this.files.update(cx, |list, cx| {
                                 *list.delegate_mut() =
                                     DockList::new(rows, i18n::no_changed_files());

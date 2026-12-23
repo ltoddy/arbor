@@ -17,10 +17,10 @@ impl GitWorktree {
         Self { root, requested_root }
     }
 
-    pub fn open(root: impl AsRef<Path>) -> Result<Self, CommandError> {
-        let requested_root = root.as_ref();
-        let root = Self::resolve_root(requested_root)?;
-        let git = Self::new(root, requested_root.to_owned());
+    pub fn open(root: impl Into<PathBuf>) -> Result<Self, CommandError> {
+        let requested_root = root.into();
+        let root = Self::resolve_root(&requested_root)?;
+        let git = Self::new(root, requested_root);
         git.check_root()?;
         Ok(git)
     }
@@ -43,7 +43,7 @@ impl GitWorktree {
 
     pub fn commit_and_push(
         &self,
-        message: &str,
+        message: impl AsRef<str>,
         target: &Upstream,
     ) -> Result<Option<CommandError>, CommandError> {
         self.validate_upstream(target)?;

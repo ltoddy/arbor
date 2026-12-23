@@ -1,3 +1,4 @@
+use std::borrow::Borrow;
 use std::path::PathBuf;
 
 use git2::Oid;
@@ -13,6 +14,7 @@ use gpui_kit::{
 
 use crate::changes::history::view::panes::note;
 use crate::changes::labels;
+use crate::changes::path::diff_path;
 use crate::i18n;
 use crate::repository::{CommitEntry, CommitFile, RefEntry, WorktreeEntry};
 
@@ -23,7 +25,8 @@ pub struct DockList<T> {
 }
 
 impl<T> DockList<T> {
-    pub fn new(rows: Vec<Row<T>>, empty: &'static str) -> Self {
+    pub fn new(rows: impl IntoIterator<Item = Row<T>>, empty: &'static str) -> Self {
+        let rows: Vec<_> = rows.into_iter().collect();
         let visible = (0..rows.len()).collect();
         Self { rows, visible, empty }
     }
@@ -32,18 +35,22 @@ impl<T> DockList<T> {
         self.visible.get(ix.row).and_then(|ix| self.rows.get(*ix))
     }
 
-    pub fn filter(&mut self, matches: impl Fn(&Row<T>) -> bool, empty: &'static str) {
+    pub fn filter(&mut self, mut matches: impl FnMut(&Row<T>) -> bool, empty: &'static str) {
         self.visible.clear();
         self.visible.extend(
             self.rows.iter().enumerate().filter_map(|(ix, row)| matches(row).then_some(ix)),
         );
         self.empty = empty;
     }
-}
 
-impl<T: PartialEq> DockList<T> {
-    pub fn index_of(&self, value: &T) -> Option<IndexPath> {
-        self.visible.iter().position(|&ix| self.rows[ix].value == *value).map(IndexPath::new)
+    pub fn index_of<Q: PartialEq + ?Sized>(&self, value: &Q) -> Option<IndexPath>
+    where
+        T: Borrow<Q>,
+    {
+        self.visible
+            .iter()
+            .position(|&ix| self.rows[ix].value.borrow() == value)
+            .map(IndexPath::new)
     }
 }
 
@@ -144,7 +151,7 @@ impl<T: 'static> ListDelegate for DockList<T> {
 pub type Rows<T> = Entity<ListState<DockList<T>>>;
 
 pub fn new_list<T: 'static>(empty: &'static str, window: &mut Window, cx: &mut App) -> Rows<T> {
-    let list = cx.new(|cx| ListState::new(DockList::new(Vec::new(), empty), window, cx));
+    let list = cx.new(|cx| ListState::new(DockList::new([], empty), window, cx));
     let _ = list.read(cx).focus_handle(cx).tab_stop(true);
     list
 }
@@ -273,10 +280,7 @@ impl Row<Option<RefKey>> {
 
 impl Row<CommitFile> {
     pub fn file(file: &CommitFile) -> Self {
-        let path = match file.previous_path() {
-            Some(old) => format!("{} → {}", old.display(), file.path().display()),
-            None => file.path().display().to_string(),
-        };
+        let path = diff_path(file.path(), file.previous_path());
         Self::new(format!("{:?}:{:?}", file.previous_path(), file.path()), file.clone(), path)
             .trailing(i18n::status(file.status_label()).to_owned())
     }

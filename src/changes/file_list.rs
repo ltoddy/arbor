@@ -123,8 +123,7 @@ impl ListDelegate for FileList {
                 .checked(staged)
                 .disabled(busy || !file.is_includable())
                 .on_change(move |_, window, cx| {
-                    let _ =
-                        owner.update(cx, |owner, cx| owner.set_included(file.clone(), window, cx));
+                    let _ = owner.update(cx, |owner, cx| owner.set_included(&file, window, cx));
                 })
         });
         let name = file

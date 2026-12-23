@@ -73,7 +73,7 @@ fn main() -> ExitCode {
             eprintln!("arbor: missing repository path");
             return ExitCode::FAILURE;
         };
-        return match check_worktree(PathBuf::from(path)) {
+        return match check_worktree(path) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("arbor: {error}");

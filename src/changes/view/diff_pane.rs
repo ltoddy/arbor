@@ -1,3 +1,5 @@
+use std::fmt::Display;
+
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::diff::{
     Diff, DiffChangeIndicator, DiffFile, DiffHoverHighlight, DiffHunkSeparator, DiffMode, DiffState,
@@ -14,7 +16,7 @@ use gpui_kit::{
 
 use crate::changes::path::diff_path;
 use crate::changes::view::ChangesView;
-use crate::repository::{ChangeGroup, RepositoryError};
+use crate::repository::ChangeGroup;
 use crate::{i18n, settings};
 
 #[derive(Default)]
@@ -24,12 +26,12 @@ pub enum PatchStatus {
     Loading,
     Ready,
     Unavailable,
-    Error(String),
+    Error(SharedString),
 }
 
 impl PatchStatus {
-    pub fn error(error: RepositoryError) -> Self {
-        Self::Error(error.to_string())
+    pub fn error(error: impl Display) -> Self {
+        Self::Error(error.to_string().into())
     }
 }
 
@@ -266,7 +268,7 @@ impl ChangesView {
     }
 }
 
-fn message_panel(title: &'static str, message: impl Into<SharedString>, cx: &App) -> Div {
+fn message_panel(title: &'static str, message: impl IntoElement, cx: &App) -> Div {
     v_flex()
         .size_full()
         .items_center()
@@ -275,7 +277,7 @@ fn message_panel(title: &'static str, message: impl Into<SharedString>, cx: &App
         .p_6()
         .text_center()
         .child(div().font_semibold().child(title))
-        .child(div().text_sm().text_color(cx.theme().muted_foreground).child(message.into()))
+        .child(div().text_sm().text_color(cx.theme().muted_foreground).child(message))
 }
 
 fn adjacent_positions(position: usize, total: usize) -> (Option<usize>, Option<usize>) {

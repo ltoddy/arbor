@@ -30,7 +30,7 @@ struct Settings {
 impl Global for Settings {}
 
 impl Settings {
-    fn load(cx: &App) -> Self {
+    fn load(theme: &Theme) -> Self {
         let store = Store::new();
         let (preferences, load_error) = match store.load() {
             Ok(preferences) => (preferences, None),
@@ -41,8 +41,8 @@ impl Settings {
             preferences,
             preview: None,
             load_error,
-            default_interface: cx.theme().font_family.clone(),
-            default_diff: cx.theme().mono_font_family.clone(),
+            default_interface: theme.font_family.clone(),
+            default_diff: theme.mono_font_family.clone(),
         }
     }
 
@@ -52,7 +52,8 @@ impl Settings {
 }
 
 pub fn init(cx: &mut App) {
-    cx.set_global(Settings::load(cx));
+    let settings = Settings::load(cx.theme());
+    cx.set_global(settings);
     apply(cx);
 }
 

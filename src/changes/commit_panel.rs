@@ -149,7 +149,7 @@ impl CommitPanel {
         }
         let Some(repository) = self.repository.clone() else { return };
         let root = repository.root().to_owned();
-        let read = cx.background_spawn(async move { GitWorktree::open(&root)?.upstream() });
+        let read = cx.background_spawn(async move { GitWorktree::open(root)?.upstream() });
         self.error = None;
         self.task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = read.await;
@@ -186,13 +186,7 @@ impl CommitPanel {
                 .ok_text(i18n::commit_and_push())
                 .on_ok(move |_, window, cx| {
                     let _ = entity.update(cx, |this, cx| {
-                        this.run_commit(
-                            &repository,
-                            CommitMode::Create,
-                            Some(target.clone()),
-                            window,
-                            cx,
-                        );
+                        this.run_commit(&repository, CommitMode::Create, Some(&target), window, cx);
                     });
                     true
                 })
@@ -203,7 +197,7 @@ impl CommitPanel {
         &mut self,
         repository: &Rc<RepositorySnapshot>,
         mode: CommitMode,
-        target: Option<Upstream>,
+        target: Option<&Upstream>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -214,12 +208,13 @@ impl CommitPanel {
             return;
         }
         let root = repository.root().to_owned();
-        let message = self.message.read(cx).value().to_string();
+        let message = self.message.read(cx).value();
+        let target = target.cloned();
         let command = cx.background_spawn(async move {
-            let git = GitWorktree::open(&root)?;
+            let git = GitWorktree::open(root)?;
             match target {
-                Some(target) => git.commit_and_push(&message, &target),
-                None => git.commit(&message, mode).map(|()| None),
+                Some(target) => git.commit_and_push(message, &target),
+                None => git.commit(message, mode).map(|()| None),
             }
         });
         self.error = None;

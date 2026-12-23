@@ -202,8 +202,9 @@ pub fn render_worktrees(view: &HistoryView, window: &Window, cx: &Context<Histor
                         .label(i18n::open_worktree())
                         .disabled(view.selected_worktree(cx).is_none())
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(path) = this.selected_worktree(cx).cloned() {
-                                cx.emit(HistoryEvent::open_worktree(path));
+                            if let Some(path) = this.selected_worktree(cx) {
+                                let event = HistoryEvent::open_worktree(path);
+                                cx.emit(event);
                             }
                         })),
                 ),
@@ -232,7 +233,7 @@ fn search_field(label: &'static str, input: &Entity<InputState>, cx: &App) -> Di
     div().flex_shrink_0().min_w_0().px_3().py_1().child(
         Input::new(input)
             .small()
-            .aria_label(label)
+            .aria_label(SharedString::new_static(label))
             .cleanable(true)
             .prefix(Icon::new(IconName::Search).small().text_color(cx.theme().muted_foreground)),
     )

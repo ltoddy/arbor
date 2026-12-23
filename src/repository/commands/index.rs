@@ -7,14 +7,11 @@ use crate::repository::commands::{CommandError, GitWorktree, nul_records};
 use crate::repository::{ChangeGroup, FileChange};
 
 impl GitWorktree {
-    pub fn set_included(
+    pub fn set_included<'file>(
         &self,
-        files: &[FileChange],
+        files: impl IntoIterator<Item = &'file FileChange>,
         group: ChangeGroup,
     ) -> Result<(), CommandError> {
-        if files.is_empty() {
-            return Ok(());
-        }
         let mut paths = BTreeSet::new();
         for file in files {
             if file.group() == group || !file.is_includable() {
@@ -39,6 +36,9 @@ impl GitWorktree {
             }
         }
 
+        if paths.is_empty() {
+            return Ok(());
+        }
         let gitlinks = self.check_index_paths(&paths)?;
         match group {
             ChangeGroup::Staged => {
@@ -146,13 +146,13 @@ impl GitWorktree {
         &self,
         paths: &BTreeSet<&Path>,
     ) -> Result<BTreeSet<Vec<u8>>, CommandError> {
-        let selected: BTreeSet<_> =
-            paths.iter().map(|path| path.as_os_str().as_encoded_bytes()).collect();
-        let parents: BTreeSet<_> = paths
-            .iter()
-            .flat_map(|path| path.ancestors().skip(1))
-            .map(|path| path.as_os_str().as_encoded_bytes())
-            .collect();
+        let mut selected = BTreeSet::new();
+        let mut parents = BTreeSet::new();
+        for path in paths {
+            selected.insert(path.as_os_str().as_encoded_bytes());
+            parents
+                .extend(path.ancestors().skip(1).map(|path| path.as_os_str().as_encoded_bytes()));
+        }
         let index =
             self.checked("read the index", self.command().args(["ls-files", "--stage", "-z"]))?;
         let mut gitlinks = BTreeSet::new();
