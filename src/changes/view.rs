@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use git2::Oid;
+use git2::{Delta, Oid};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{DiffFile, DiffMode, DiffSide, DiffState};
 use gpui_kit::component::list::{List, ListEvent, ListState};
@@ -55,6 +55,7 @@ pub struct ChangesView {
     _commit_subscription: Subscription,
     files: Entity<ListState<FileList>>,
     diff: Entity<DiffState>,
+    preferred_diff_mode: DiffMode,
     focus: FocusHandle,
     _list_subscription: Subscription,
     _appearance_subscription: Subscription,
@@ -82,7 +83,8 @@ impl ChangesView {
     pub fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let files = cx.new(|cx| ListState::new(FileList::default(), window, cx).searchable(false));
         let _ = files.read(cx).focus_handle(cx).tab_stop(true);
-        let diff = cx.new(|cx| DiffState::new([], cx).with_mode(DiffMode::Split));
+        let preferred_diff_mode = DiffMode::Split;
+        let diff = cx.new(|cx| DiffState::new([], cx).with_mode(preferred_diff_mode));
         let history = cx.new(|cx| HistoryView::new(window, cx));
         let history_subscription =
             cx.subscribe_in(&history, window, |this, _, event, window, cx| match event {
@@ -135,6 +137,7 @@ impl ChangesView {
             _commit_subscription: commit_subscription,
             files,
             diff,
+            preferred_diff_mode,
             focus,
             _list_subscription: subscription,
             _appearance_subscription: window.observe_window_appearance(|window, cx| {
@@ -455,7 +458,32 @@ impl ChangesView {
         self.load_patch(read, cx);
     }
 
+    fn missing_diff_side(&self) -> Option<DiffSide> {
+        let status = if let Some((_, file)) = &self.historical_diff {
+            file.status()
+        } else {
+            self.selected.as_ref()?.status()
+        };
+        match status {
+            Delta::Added | Delta::Untracked => Some(DiffSide::Original),
+            Delta::Deleted => Some(DiffSide::Modified),
+            _ => None,
+        }
+    }
+
+    fn sync_diff_mode(&self, cx: &mut Context<Self>) {
+        let mode = if self.missing_diff_side().is_some() {
+            DiffMode::Unified
+        } else {
+            self.preferred_diff_mode
+        };
+        if self.diff.read(cx).mode() != mode {
+            self.diff.update(cx, |diff, cx| diff.set_mode(mode, cx));
+        }
+    }
+
     fn load_patch(&mut self, read: Task<PatchReadResult>, cx: &mut Context<Self>) {
+        self.sync_diff_mode(cx);
         self.patch_task = Some(cx.spawn(async move |this, cx| {
             let result = read.await;
             let _ = this.update(cx, |this, cx| {

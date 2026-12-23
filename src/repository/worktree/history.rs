@@ -188,6 +188,10 @@ impl CommitFile {
         self.previous_path.as_deref()
     }
 
+    pub fn status(&self) -> Delta {
+        self.status
+    }
+
     pub fn status_label(&self) -> &'static str {
         status_label(self.status)
     }

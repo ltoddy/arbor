@@ -3,7 +3,8 @@ use std::mem;
 
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::diff::{
-    Diff, DiffChangeIndicator, DiffFile, DiffHoverHighlight, DiffHunkSeparator, DiffMode, DiffState,
+    Diff, DiffChangeIndicator, DiffFile, DiffHoverHighlight, DiffHunkSeparator, DiffMode, DiffSide,
+    DiffState,
 };
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
@@ -188,17 +189,31 @@ impl ChangesView {
             && state.files().iter().any(|file| file.additions() > 0 || file.deletions() > 0);
         let differences =
             state.files().iter().map(|file| file.additions() + file.deletions()).sum::<usize>();
-        let controls = ButtonGroup::new("diff-mode")
-            .small()
-            .child(Button::new("split").label(i18n::split()).selected(mode == DiffMode::Split))
-            .child(
-                Button::new("unified").label(i18n::unified()).selected(mode == DiffMode::Unified),
-            )
-            .on_click(cx.listener(|this, selected: &Vec<usize>, _, cx| {
-                let mode = if selected.contains(&0) { DiffMode::Split } else { DiffMode::Unified };
-                this.diff.update(cx, |diff, cx| diff.set_mode(mode, cx));
-                cx.notify();
-            }));
+        let controls = if self.missing_diff_side().is_some() {
+            div()
+                .flex_shrink_0()
+                .px_3()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(i18n::unified())
+                .into_any_element()
+        } else {
+            ButtonGroup::new("diff-mode")
+                .small()
+                .child(Button::new("split").label(i18n::split()).selected(mode == DiffMode::Split))
+                .child(
+                    Button::new("unified")
+                        .label(i18n::unified())
+                        .selected(mode == DiffMode::Unified),
+                )
+                .on_click(cx.listener(|this, selected: &Vec<usize>, _, cx| {
+                    this.preferred_diff_mode =
+                        if selected.contains(&0) { DiffMode::Split } else { DiffMode::Unified };
+                    this.sync_diff_mode(cx);
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
         h_flex()
             .min_w_0()
             .flex_shrink_0()
@@ -299,19 +314,21 @@ impl ChangesView {
             .text_color(cx.theme().muted_foreground)
             .border_b_1()
             .border_color(cx.theme().border);
-        if self.diff.read(cx).mode() == DiffMode::Split {
-            row.child(
-                div()
-                    .w_1_2()
-                    .px_3()
-                    .py_1()
-                    .border_r_1()
-                    .border_color(cx.theme().border)
-                    .child(original),
-            )
-            .child(div().w_1_2().px_3().py_1().child(modified))
-        } else {
-            row.child(div().px_3().py_1().child(format!("{original} → {modified}")))
+        match self.missing_diff_side() {
+            Some(DiffSide::Original) => row.child(div().px_3().py_1().child(modified)),
+            Some(DiffSide::Modified) => row.child(div().px_3().py_1().child(original)),
+            _ if self.diff.read(cx).mode() == DiffMode::Split => row
+                .child(
+                    div()
+                        .w_1_2()
+                        .px_3()
+                        .py_1()
+                        .border_r_1()
+                        .border_color(cx.theme().border)
+                        .child(original),
+                )
+                .child(div().w_1_2().px_3().py_1().child(modified)),
+            _ => row.child(div().px_3().py_1().child(format!("{original} → {modified}"))),
         }
     }
 }
