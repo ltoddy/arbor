@@ -5,7 +5,7 @@ use git2::Oid;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{DiffFile, DiffMode, DiffState};
 use gpui_kit::component::list::{List, ListEvent, ListState};
-use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
+use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
@@ -14,11 +14,13 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Pixels, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
 };
 
-use crate::changes::actions::{OpenRepository, RefreshChanges};
+use crate::changes::actions::{
+    OpenRepository, RefreshChanges, ToggleChangesSidebar, ToggleHistoryPanel,
+};
 use crate::changes::commit_panel::{CommitPanel, CommitPanelEvent};
 use crate::changes::file_list::FileList;
 use crate::changes::history::{HistoryEvent, HistoryView};
@@ -38,7 +40,11 @@ pub struct ChangesView {
     selected: Option<FileChange>,
     historical_diff: Option<(Oid, CommitFile)>,
     history: Entity<HistoryView>,
+    show_sidebar: bool,
     show_history: bool,
+    sidebar_focus: FocusHandle,
+    sidebar_split: Entity<ResizableState>,
+    history_focus: FocusHandle,
     commit_panel: Entity<CommitPanel>,
     _history_subscription: Subscription,
     _commit_subscription: Subscription,
@@ -102,7 +108,11 @@ impl ChangesView {
             selected: None,
             historical_diff: None,
             history,
+            show_sidebar: true,
             show_history: true,
+            sidebar_focus: cx.focus_handle(),
+            sidebar_split: cx.new(|_| ResizableState::default()),
+            history_focus: cx.focus_handle(),
             commit_panel,
             _history_subscription: history_subscription,
             _commit_subscription: commit_subscription,
@@ -353,9 +363,26 @@ impl ChangesView {
         }
     }
 
-    fn sidebar(&self, cx: &Context<Self>) -> Div {
+    fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.show_sidebar && self.sidebar_focus.contains_focused(window, cx) {
+            self.focus.focus(window, cx);
+        }
+        self.show_sidebar = !self.show_sidebar;
+        cx.notify();
+    }
+
+    fn toggle_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.show_history && self.history_focus.contains_focused(window, cx) {
+            self.focus.focus(window, cx);
+        }
+        self.show_history = !self.show_history;
+        cx.notify();
+    }
+
+    fn sidebar(&self, unit: Pixels, cx: &Context<Self>) -> Div {
         let count = self.repository.as_ref().map_or(0, |repo| repo.changes().len());
         let sidebar = v_flex()
+            .track_focus(&self.sidebar_focus)
             .size_full()
             .min_h_0()
             .flex_shrink_0()
@@ -378,7 +405,7 @@ impl ChangesView {
                     ),
             );
         let files = if count == 0 {
-            div().flex_1().min_h_0().child(
+            div().size_full().min_h_0().child(
                 div().px_3().py_2().text_sm().text_color(cx.theme().muted_foreground).child(
                     if self.repository.is_some() {
                         i18n::no_changed_files()
@@ -388,13 +415,33 @@ impl ChangesView {
                 ),
             )
         } else {
-            div().flex_1().min_h_0().child(List::new(&self.files).small())
+            div().size_full().min_h_0().child(List::new(&self.files).small())
         };
-        sidebar.child(files).child(self.commit_panel.clone())
+        sidebar.child(
+            div().flex_1().min_h_0().child(
+                v_resizable("sidebar-files-and-commit")
+                    .with_state(&self.sidebar_split)
+                    .child(resizable_panel().size_range(unit * 3. ..Pixels::MAX).child(files))
+                    .child(
+                        resizable_panel()
+                            .size(unit * 10.)
+                            .size_range(unit * 9. ..Pixels::MAX)
+                            .flex_shrink_1()
+                            .child(self.commit_panel.clone()),
+                    ),
+            ),
+        )
     }
 
     fn toolbar(&self, cx: &Context<Self>) -> Div {
         let busy = self.repository_busy(cx);
+        let sidebar_label = if self.show_sidebar {
+            i18n::hide_changes_sidebar()
+        } else {
+            i18n::show_changes_sidebar()
+        };
+        let history_label =
+            if self.show_history { i18n::hide_history_panel() } else { i18n::show_history_panel() };
         let mut bar = h_flex()
             .flex_shrink_0()
             .min_w_0()
@@ -446,18 +493,20 @@ impl ChangesView {
                     .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx))),
             )
             .child(
+                Button::new("toggle-changes-sidebar")
+                    .small()
+                    .ghost()
+                    .label(sidebar_label)
+                    .tooltip_with_action(sidebar_label, &ToggleChangesSidebar::new(), None)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx))),
+            )
+            .child(
                 Button::new("toggle-history")
                     .small()
                     .ghost()
-                    .label(if self.show_history {
-                        i18n::hide_git_log()
-                    } else {
-                        i18n::show_git_log()
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.show_history = !this.show_history;
-                        cx.notify();
-                    })),
+                    .label(history_label)
+                    .tooltip_with_action(history_label, &ToggleHistoryPanel::new(), None)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_history(window, cx))),
             )
             .child(
                 Button::new("open-settings")
@@ -475,20 +524,21 @@ impl Render for ChangesView {
         let available_height = window.viewport_size().height;
         let history_height = (available_height * 0.32).max(unit * 9.);
         let diff = div().size_full().min_h_0().min_w_0().child(self.diff_panel(cx));
-        let editor = if self.show_history {
-            v_resizable("diff-and-git-dock")
-                .child(resizable_panel().size_range(unit * 10. ..gpui_kit::Pixels::MAX).child(diff))
-                .child(
-                    resizable_panel()
-                        .size(history_height)
-                        .size_range(unit * 8. ..gpui_kit::Pixels::MAX)
-                        .fixed()
-                        .child(self.history.clone()),
-                )
-                .into_any_element()
-        } else {
-            diff.into_any_element()
-        };
+        let editor = v_resizable("diff-and-git-dock")
+            .child(resizable_panel().size_range(unit * 10. ..gpui_kit::Pixels::MAX).child(diff))
+            .child(
+                resizable_panel()
+                    .visible(self.show_history)
+                    .size(history_height)
+                    .size_range(unit * 8. ..gpui_kit::Pixels::MAX)
+                    .fixed()
+                    .child(
+                        div()
+                            .size_full()
+                            .track_focus(&self.history_focus)
+                            .child(self.history.clone()),
+                    ),
+            );
         v_flex()
             .size_full()
             .bg(cx.theme().background)
@@ -498,6 +548,12 @@ impl Render for ChangesView {
                 this.choose_repository(window, cx);
             }))
             .on_action(cx.listener(|this, _: &RefreshChanges, window, cx| this.refresh(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleChangesSidebar, window, cx| {
+                this.toggle_sidebar(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleHistoryPanel, window, cx| {
+                this.toggle_history(window, cx);
+            }))
             .on_action(|_: &OpenSettings, window, cx| settings::open(window, cx))
             .child(self.toolbar(cx))
             .children(self.repository_error.as_ref().map(|error| {
@@ -516,10 +572,11 @@ impl Render for ChangesView {
                     h_resizable("commit-and-editor")
                         .child(
                             resizable_panel()
+                                .visible(self.show_sidebar)
                                 .size(unit * 20.)
                                 .size_range(unit * 15. ..unit * 30.)
                                 .fixed()
-                                .child(self.sidebar(cx)),
+                                .child(self.sidebar(unit, cx)),
                         )
                         .child(
                             resizable_panel()

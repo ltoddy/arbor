@@ -1,4 +1,19 @@
-gpui_kit::actions!(arbor, [OpenRepository, RefreshChanges]);
+gpui_kit::actions!(
+    arbor,
+    [OpenRepository, RefreshChanges, ToggleChangesSidebar, ToggleHistoryPanel]
+);
+
+impl ToggleChangesSidebar {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl ToggleHistoryPanel {
+    pub fn new() -> Self {
+        Self
+    }
+}
 
 impl OpenRepository {
     pub fn new() -> Self {

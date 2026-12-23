@@ -250,14 +250,16 @@ impl Render for CommitPanel {
         let busy = self.is_blocked();
         let ready = self.is_ready(cx);
         let amend = self.mode == CommitMode::Amend;
+        let show_hint = open && !self.has_staged_changes() && !amend;
         v_flex()
-            .flex_shrink_0()
+            .size_full()
+            .min_h_0()
+            .min_w_0()
             .p_3()
             .gap_2()
-            .border_t_1()
-            .border_color(cx.theme().border)
             .child(
                 Checkbox::new("amend-commit")
+                    .flex_shrink_0()
                     .small()
                     .label(i18n::amend_last_commit())
                     .checked(amend)
@@ -272,25 +274,34 @@ impl Render for CommitPanel {
             )
             .child(
                 Textarea::new(&self.message)
-                    .h(rems(5.))
+                    .flex_1()
+                    .min_h(rems(2.5))
                     .disabled(!open || busy)
                     .accessibility_id("commit-message")
                     .aria_label(i18n::commit_message()),
             )
-            .children((open && !self.has_staged_changes() && !amend).then(|| {
-                div().text_xs().text_color(cx.theme().muted_foreground).child(i18n::stage_hint())
-            }))
-            .children(self.error.as_ref().map(|error| {
-                div()
-                    .id("git-command-error")
+            .children((show_hint || self.error.is_some()).then(|| {
+                v_flex()
+                    .h_auto()
+                    .min_h_0()
                     .max_h_24()
-                    .overflow_y_scrollbar()
+                    .gap_1()
                     .text_xs()
-                    .text_color(cx.theme().danger)
-                    .child(error.clone())
+                    .overflow_y_scrollbar()
+                    .id("commit-feedback")
+                    .children(show_hint.then(|| {
+                        div().text_color(cx.theme().muted_foreground).child(i18n::stage_hint())
+                    }))
+                    .children(self.error.as_ref().map(|error| {
+                        div()
+                            .id("git-command-error")
+                            .text_color(cx.theme().danger)
+                            .child(error.clone())
+                    }))
             }))
             .child(
                 h_flex()
+                    .flex_shrink_0()
                     .flex_wrap()
                     .gap_2()
                     .child(

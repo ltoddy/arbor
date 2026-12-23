@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use git2::Oid;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::list::ListEvent;
+use gpui_kit::component::resizable::ResizableState;
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
@@ -15,7 +16,7 @@ use gpui_kit::{
 };
 
 use self::list::{DockList, RefKey, Row, Rows, new_list, select_index};
-use self::panes::{note, render_log, render_worktrees};
+use self::panes::{note, render_worktrees};
 use crate::i18n;
 use crate::repository::{CommitDetails, CommitEntry, CommitFile, History, RefEntry, Worktree};
 
@@ -60,6 +61,8 @@ impl Details {
 
 pub struct HistoryView {
     tab: usize,
+    log_split: Entity<ResizableState>,
+    details_split: Entity<ResizableState>,
     root: Option<PathBuf>,
     history: Option<History>,
     history_error: Option<String>,
@@ -159,6 +162,8 @@ impl HistoryView {
         ];
         Self {
             tab: 0,
+            log_split: cx.new(|_| ResizableState::default()),
+            details_split: cx.new(|_| ResizableState::default()),
             root: None,
             history: None,
             history_error: None,
@@ -385,7 +390,7 @@ impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = if self.history.is_some() {
             if self.tab == 0 {
-                render_log(self, window, cx)
+                self.render_log(window, cx)
             } else {
                 render_worktrees(self, window, cx)
             }

@@ -12,7 +12,9 @@ use gpui_kit::{
     WindowOptions, px, size,
 };
 
-use crate::changes::{ChangesView, OpenRepository, RefreshChanges};
+use crate::changes::{
+    ChangesView, OpenRepository, RefreshChanges, ToggleChangesSidebar, ToggleHistoryPanel,
+};
 use crate::repository::check_worktree;
 use crate::settings::OpenSettings;
 
@@ -51,6 +53,10 @@ pub fn setup_app_menu(cx: &mut App) {
             MenuItem::action(crate::i18n::open_repository_menu(), OpenRepository::new()),
             MenuItem::action(crate::i18n::refresh_changes_menu(), RefreshChanges::new()),
         ]),
+        Menu::new(crate::i18n::menu_view()).items([
+            MenuItem::action(crate::i18n::toggle_changes_sidebar(), ToggleChangesSidebar::new()),
+            MenuItem::action(crate::i18n::toggle_history_panel(), ToggleHistoryPanel::new()),
+        ]),
     ]);
 }
 
@@ -77,15 +83,17 @@ fn main() -> ExitCode {
         .run(move |cx| {
             gpui_kit::init(cx);
             settings::init(cx);
-            let (open, refresh, preferences) = if cfg!(target_os = "macos") {
-                ("cmd-o", "cmd-r", "cmd-,")
+            let (open, refresh, preferences, sidebar, history) = if cfg!(target_os = "macos") {
+                ("cmd-o", "cmd-r", "cmd-,", "cmd-shift-b", "cmd-shift-h")
             } else {
-                ("ctrl-o", "ctrl-r", "ctrl-,")
+                ("ctrl-o", "ctrl-r", "ctrl-,", "ctrl-shift-b", "ctrl-shift-h")
             };
             cx.bind_keys([
                 KeyBinding::new(open, OpenRepository::new(), None),
                 KeyBinding::new(refresh, RefreshChanges::new(), None),
                 KeyBinding::new(preferences, OpenSettings::new(), None),
+                KeyBinding::new(sidebar, ToggleChangesSidebar::new(), None),
+                KeyBinding::new(history, ToggleHistoryPanel::new(), None),
             ]);
             #[cfg(target_os = "macos")]
             setup_app_menu(cx);

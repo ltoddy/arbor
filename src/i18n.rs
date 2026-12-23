@@ -89,14 +89,21 @@ messages! {
     save: ("保存", "Save"),
     saving: ("保存中…", "Saving…"),
     settings_title: ("设置", "Settings"),
+    keyboard_shortcuts: ("快捷键", "Keyboard shortcuts"),
     load_settings_failed(error): ("无法加载设置，正在使用默认设置。{error}", "Couldn’t load settings. Defaults are in use. {error}"),
     save_settings_failed(error): ("无法保存设置。{error}", "Couldn’t save settings. {error}"),
 
     menu_settings: ("设置…", "Settings…"),
+    #[cfg(target_os = "macos")]
     quit_arbor: ("退出 Arbor", "Quit Arbor"),
+    #[cfg(target_os = "macos")]
     menu_file: ("文件", "File"),
     open_repository_menu: ("打开仓库…", "Open Repository…"),
     refresh_changes_menu: ("刷新更改", "Refresh Changes"),
+    #[cfg(target_os = "macos")]
+    menu_view: ("显示", "View"),
+    toggle_changes_sidebar: ("切换变更侧栏", "Toggle Changes Sidebar"),
+    toggle_history_panel: ("切换历史面板", "Toggle History Panel"),
 
     commit_message: ("提交说明", "Commit message"),
     open_repository_prompt: ("打开仓库", "Open repository"),
@@ -104,8 +111,10 @@ messages! {
     no_worktree_title: ("没有 Git 工作区", "No Git working tree"),
     folder_picker_closed: ("文件夹选择器意外关闭。", "The folder picker closed unexpectedly."),
     refresh: ("刷新", "Refresh"),
-    show_git_log: ("显示 Git 历史", "Show Git log"),
-    hide_git_log: ("隐藏 Git 历史", "Hide Git log"),
+    show_changes_sidebar: ("显示变更侧栏", "Show changes sidebar"),
+    hide_changes_sidebar: ("隐藏变更侧栏", "Hide changes sidebar"),
+    show_history_panel: ("显示历史面板", "Show history panel"),
+    hide_history_panel: ("隐藏历史面板", "Hide history panel"),
     commit: ("提交", "Commit"),
     changes: ("更改", "Changes"),
     no_changed_files: ("没有更改的文件", "No changed files"),

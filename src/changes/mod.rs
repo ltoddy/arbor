@@ -6,5 +6,5 @@ mod labels;
 mod path;
 mod view;
 
-pub use self::actions::{OpenRepository, RefreshChanges};
+pub use self::actions::{OpenRepository, RefreshChanges, ToggleChangesSidebar, ToggleHistoryPanel};
 pub use self::view::ChangesView;

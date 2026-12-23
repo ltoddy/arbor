@@ -1,23 +1,27 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogFooter, DialogId};
+use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, WindowExt as _, v_flex,
+    ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, WindowExt as _,
+    h_flex, v_flex,
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Subscription, Window, div,
 };
 
-use crate::changes::RefreshChanges;
+#[cfg(target_os = "macos")]
+use crate::Quit;
+use crate::changes::{OpenRepository, RefreshChanges, ToggleChangesSidebar, ToggleHistoryPanel};
 use crate::i18n::{self, Language};
 use crate::settings::store::{
     Appearance, DEFAULT_DIFF_SIZE, DEFAULT_INTERFACE_SIZE, DIFF_SIZES, INTERFACE_SIZES,
     Preferences, StoreError,
 };
-use crate::settings::{Settings, commit, discard_preview, preview};
+use crate::settings::{OpenSettings, Settings, commit, discard_preview, preview};
 
 pub struct SettingsView {
     dialog: Option<DialogId>,
@@ -291,6 +295,46 @@ impl SettingsView {
             }))
     }
 
+    fn render_shortcuts(window: &Window, cx: &App) -> impl IntoElement {
+        let shortcuts = [
+            (
+                i18n::open_repository_menu(),
+                Kbd::global_binding_for_action(&OpenRepository::new(), window),
+            ),
+            (
+                i18n::refresh_changes_menu(),
+                Kbd::global_binding_for_action(&RefreshChanges::new(), window),
+            ),
+            (i18n::menu_settings(), Kbd::global_binding_for_action(&OpenSettings::new(), window)),
+            (
+                i18n::toggle_changes_sidebar(),
+                Kbd::global_binding_for_action(&ToggleChangesSidebar::new(), window),
+            ),
+            (
+                i18n::toggle_history_panel(),
+                Kbd::global_binding_for_action(&ToggleHistoryPanel::new(), window),
+            ),
+            #[cfg(target_os = "macos")]
+            (i18n::quit_arbor(), Kbd::global_binding_for_action(&Quit::new(), window)),
+        ];
+        v_flex()
+            .gap_2()
+            .pt_3()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .text_sm()
+            .child(div().font_semibold().child(i18n::keyboard_shortcuts()))
+            .children(shortcuts.into_iter().filter_map(|(label, binding)| {
+                binding.map(|key| {
+                    h_flex()
+                        .gap_3()
+                        .justify_between()
+                        .child(div().min_w_0().child(label))
+                        .child(key)
+                })
+            }))
+    }
+
     fn render_error(&self, cx: &App) -> Option<impl IntoElement> {
         self.message
             .as_ref()
@@ -322,7 +366,7 @@ impl SettingsView {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .gap_4()
             .child(self.render_language(cx))
@@ -330,6 +374,7 @@ impl Render for SettingsView {
             .child(self.render_interface_grid())
             .child(self.render_diff_grid())
             .child(self.render_wrap_switch(cx))
+            .child(Self::render_shortcuts(window, cx))
             .children(self.render_error(cx))
             .child(self.render_footer(cx))
     }
