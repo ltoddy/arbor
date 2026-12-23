@@ -11,8 +11,8 @@ use gpui_kit::{
 };
 
 use crate::changes::ChangesView;
-use crate::i18n;
 use crate::repository::{ChangeGroup, FileChange, RepositorySnapshot};
+use crate::{i18n, theme};
 
 #[derive(Default)]
 pub struct FileList {
@@ -165,7 +165,7 @@ impl ListDelegate for FileList {
                         div()
                             .flex_shrink_0()
                             .text_xs()
-                            .text_color(cx.theme().muted_foreground)
+                            .text_color(theme::file_status_color(file.status(), cx))
                             .child(i18n::status(file.status_label())),
                     ),
             ),

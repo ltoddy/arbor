@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use git2::{Delta, Oid};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::diff::{DiffFile, DiffMode, DiffSide, DiffState};
 use gpui_kit::component::list::{List, ListEvent, ListState};
 use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
@@ -12,10 +12,12 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
     v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Pixels, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    TestSupportExt as _, Window, div,
 };
 
 use crate::changes::actions::{
@@ -31,6 +33,7 @@ use crate::repository::{
     RepositoryWatch, WatchChanges, Worktree,
 };
 use crate::settings::{self, OpenSettings};
+use crate::theme::{self, PANEL_HALF_GAP};
 
 mod diff_pane;
 #[cfg(all(test, feature = "driver"))]
@@ -303,16 +306,20 @@ impl ChangesView {
                     Err(_) if automatic => {},
                     Err(RepositoryError::NotRepository(path)) => {
                         let description = i18n::not_repository_description(&path);
-                        window.open_alert_dialog(cx, move |dialog, _, _| {
+                        window.open_alert_dialog(cx, move |dialog, _, cx| {
                             dialog
+                                .bg(theme::popup_surface(cx))
                                 .title(i18n::not_git_repository_title())
                                 .description(description.clone())
                         });
                     },
                     Err(RepositoryError::NoWorktree(path)) => {
                         let description = i18n::no_worktree_description(&path);
-                        window.open_alert_dialog(cx, move |dialog, _, _| {
-                            dialog.title(i18n::no_worktree_title()).description(description.clone())
+                        window.open_alert_dialog(cx, move |dialog, _, cx| {
+                            dialog
+                                .bg(theme::popup_surface(cx))
+                                .title(i18n::no_worktree_title())
+                                .description(description.clone())
                         });
                     },
                     Err(error) => this.repository_error = Some(error.to_string()),
@@ -568,14 +575,12 @@ impl ChangesView {
         cx.notify();
     }
 
-    fn sidebar(&self, unit: Pixels, cx: &App) -> Div {
+    fn sidebar(&self, unit: Pixels, cx: &App) -> impl IntoElement + use<> {
         let count = self.repository.as_ref().map_or(0, |repo| repo.changes().len());
-        let sidebar = v_flex()
+        let sidebar = theme::panel(cx.theme().sidebar)
+            .id("changes-sidebar")
+            .test_support()
             .track_focus(&self.sidebar_focus)
-            .size_full()
-            .min_h_0()
-            .flex_shrink_0()
-            .bg(cx.theme().sidebar)
             .text_color(cx.theme().sidebar_foreground)
             .child(
                 h_flex()
@@ -631,23 +636,13 @@ impl ChangesView {
         };
         let history_label =
             if self.show_history { i18n::hide_history_panel() } else { i18n::show_history_panel() };
-        let mut bar = h_flex()
-            .flex_shrink_0()
-            .min_w_0()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                Button::new("open-repository")
-                    .small()
-                    .label(i18n::open_repository_menu())
-                    .disabled(busy)
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.choose_repository(window, cx)),
-                    ),
-            );
+        let mut bar = h_flex().flex_shrink_0().min_w_0().gap_2().px_1().pt_2().pb_1().child(
+            Button::new("open-repository")
+                .small()
+                .label(i18n::open_repository_menu())
+                .disabled(busy)
+                .on_click(cx.listener(|this, _, window, cx| this.choose_repository(window, cx))),
+        );
         if let Some(repository) = &self.repository {
             let path = SharedString::from(repository.root().display().to_string());
             let name = repository
@@ -674,33 +669,29 @@ impl ChangesView {
         bar.child(div().flex_1())
             .children(self.show_repository_progress().then(Spinner::new))
             .child(
-                Button::new("refresh-changes")
+                theme::toolbar_button("refresh-changes", cx)
                     .small()
-                    .ghost()
                     .label(i18n::refresh())
                     .disabled(busy || self.repository.is_none())
                     .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx))),
             )
             .child(
-                Button::new("toggle-changes-sidebar")
+                theme::toolbar_button("toggle-changes-sidebar", cx)
                     .small()
-                    .ghost()
                     .label(sidebar_label)
                     .tooltip_with_action(sidebar_label, &ToggleChangesSidebar::new(), None)
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx))),
             )
             .child(
-                Button::new("toggle-history")
+                theme::toolbar_button("toggle-history", cx)
                     .small()
-                    .ghost()
                     .label(history_label)
                     .tooltip_with_action(history_label, &ToggleHistoryPanel::new(), None)
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_history(window, cx))),
             )
             .child(
-                Button::new("open-settings")
+                theme::toolbar_button("open-settings", cx)
                     .small()
-                    .ghost()
                     .label(i18n::menu_settings())
                     .on_click(|_, window, cx| settings::open(window, cx)),
             )
@@ -718,25 +709,32 @@ impl Render for ChangesView {
         let unit = window.rem_size();
         let available_height = window.viewport_size().height;
         let history_height = (available_height * 0.32).max(unit * 9.);
-        let diff = div().size_full().min_h_0().min_w_0().child(self.diff_panel(window, cx));
+        let diff = self.diff_panel(window, cx);
         let editor = v_resizable("diff-and-git-dock")
-            .child(resizable_panel().size_range(unit * 10. ..gpui_kit::Pixels::MAX).child(diff))
+            .with_handle_appearance(theme::panel_resize_handle())
+            .child(
+                resizable_panel()
+                    .size_range(unit * 10. ..Pixels::MAX)
+                    .when(self.show_history, |panel| panel.pb(PANEL_HALF_GAP))
+                    .child(diff),
+            )
             .child(
                 resizable_panel()
                     .visible(self.show_history)
                     .size(history_height)
-                    .size_range(unit * 8. ..gpui_kit::Pixels::MAX)
+                    .size_range(unit * 8. ..Pixels::MAX)
                     .fixed()
+                    .pt(PANEL_HALF_GAP)
                     .child(
-                        div()
-                            .size_full()
+                        theme::panel(cx.theme().sidebar)
+                            .id("history-panel")
+                            .test_support()
                             .track_focus(&self.history_focus)
                             .child(self.history.clone()),
                     ),
             );
         v_flex()
             .size_full()
-            .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &OpenRepository, window, cx| {
@@ -754,28 +752,35 @@ impl Render for ChangesView {
             .children(self.repository_error.as_ref().map(|error| {
                 div()
                     .flex_shrink_0()
+                    .mx_1()
+                    .mb_1()
                     .px_3()
                     .py_2()
+                    .rounded(cx.theme().radius_lg)
+                    .border_1()
+                    .border_color(theme::error_border(cx))
+                    .bg(theme::error_surface(cx))
                     .text_sm()
                     .text_color(cx.theme().danger)
-                    .border_b_1()
-                    .border_color(cx.theme().border)
                     .child(error.clone())
             }))
             .child(
-                div().flex_1().min_h_0().child(
+                div().flex_1().min_h_0().px_1().pb_1().child(
                     h_resizable("commit-and-editor")
+                        .with_handle_appearance(theme::panel_resize_handle())
                         .child(
                             resizable_panel()
                                 .visible(self.show_sidebar)
                                 .size(unit * 20.)
                                 .size_range(unit * 15. ..unit * 30.)
                                 .fixed()
+                                .pr(PANEL_HALF_GAP)
                                 .child(self.sidebar(unit, cx)),
                         )
                         .child(
                             resizable_panel()
-                                .size_range(unit * 25. ..gpui_kit::Pixels::MAX)
+                                .size_range(unit * 25. ..Pixels::MAX)
+                                .when(self.show_sidebar, |panel| panel.pl(PANEL_HALF_GAP))
                                 .child(editor),
                         ),
                 ),

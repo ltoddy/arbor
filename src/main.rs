@@ -3,6 +3,7 @@ mod frame_rate_indicator;
 mod i18n;
 mod repository;
 mod settings;
+mod theme;
 
 use std::env;
 use std::path::PathBuf;
@@ -87,6 +88,7 @@ fn main() -> ExitCode {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             gpui_kit::init(cx);
+            theme::install(cx);
             settings::init(cx);
             let (open, refresh, preferences, sidebar, history) = if cfg!(target_os = "macos") {
                 ("cmd-o", "cmd-r", "cmd-,", "cmd-shift-b", "cmd-shift-h")

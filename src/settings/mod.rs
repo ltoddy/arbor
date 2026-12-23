@@ -3,12 +3,13 @@ mod view;
 
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, WindowExt as _};
 use gpui_kit::{
-    App, AppContext as _, Global, ParentElement as _, SharedString, Window, WindowAppearance, px,
+    App, AppContext as _, Global, ParentElement as _, SharedString, Styled as _, Window,
+    WindowAppearance, px,
 };
 
 use self::store::{Preferences, Store};
 use self::view::SettingsView;
-use crate::i18n;
+use crate::{i18n, theme};
 
 gpui_kit::actions!(arbor, [OpenSettings]);
 
@@ -120,11 +121,12 @@ pub fn open(window: &mut Window, cx: &mut App) {
     }
     let view = cx.new(|cx| SettingsView::new(window, cx));
     let body = view.clone();
-    let id = window.open_dialog(cx, move |dialog, _, _| {
+    let id = window.open_dialog(cx, move |dialog, _, cx| {
         let view = &body;
         let save = view.clone();
         let cancel = view.clone();
         dialog
+            .bg(theme::dialog_surface(cx))
             .title(i18n::settings_title())
             .centered()
             .overlay_closable(false)

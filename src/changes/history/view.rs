@@ -6,11 +6,11 @@ use std::fmt::Display;
 use std::path::{Path, PathBuf};
 
 use git2::Oid;
+use gpui_kit::base::{Tab, Tabs};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::list::ListEvent;
 use gpui_kit::component::resizable::ResizableState;
-use gpui_kit::component::tab::TabBar;
-use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, IndexPath, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, div,
@@ -18,8 +18,8 @@ use gpui_kit::{
 
 use self::list::{DockList, RefKey, Row, Rows, new_list, select_index};
 use self::panes::{note, render_worktrees};
-use crate::i18n;
 use crate::repository::{CommitDetails, CommitEntry, CommitFile, History, RefEntry, Worktree};
+use crate::{i18n, theme};
 
 #[derive(Debug)]
 pub enum HistoryEvent {
@@ -381,6 +381,40 @@ impl HistoryView {
         cx.emit(HistoryEvent::open_diff(id, file));
     }
 
+    fn history_tab(
+        &self,
+        ix: usize,
+        id: &'static str,
+        label: &'static str,
+        cx: &Context<Self>,
+    ) -> Tab {
+        let colors = cx.theme();
+        let selected = self.tab == ix;
+        let selected_border = theme::tab_selected_border(cx);
+        let hover = colors.button_hover;
+        let focus = colors.ring;
+        Tab::new(id)
+            .selected(selected)
+            .accessibility_label(label)
+            .flex_shrink_0()
+            .h_7()
+            .px_3()
+            .text_sm()
+            .rounded_md()
+            .border_1()
+            .border_color(colors.transparent)
+            .styles(|styles| {
+                styles.selected(|style| style.bg(colors.tab_active).border_color(selected_border))
+            })
+            .hover(move |style| if selected { style } else { style.bg(hover) })
+            .focus_visible(move |style| style.border_color(focus))
+            .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.tab = ix;
+                cx.notify();
+            }))
+    }
+
     fn selected_worktree<'app>(&self, cx: &'app App) -> Option<&'app Path> {
         self.history.as_ref()?;
         let list = self.worktrees.read(cx);
@@ -410,7 +444,6 @@ impl Render for HistoryView {
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(
                 h_flex()
@@ -420,16 +453,16 @@ impl Render for HistoryView {
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .child(
-                        TabBar::new("history-tabs")
-                            .small()
-                            .pill()
-                            .selected_index(self.tab)
-                            .child(i18n::log())
-                            .child(i18n::worktrees())
-                            .on_click(cx.listener(|this, ix, _, cx| {
-                                this.tab = *ix;
-                                cx.notify();
-                            })),
+                        Tabs::new("history-tabs")
+                            .flex()
+                            .gap_1()
+                            .child(self.history_tab(0, "history-log-tab", i18n::log(), cx))
+                            .child(self.history_tab(
+                                1,
+                                "history-worktrees-tab",
+                                i18n::worktrees(),
+                                cx,
+                            )),
                     )
                     .children((self.history.is_some() && self.history_task.is_some()).then(|| {
                         div()

@@ -1,7 +1,7 @@
 use std::borrow::Borrow;
 use std::path::PathBuf;
 
-use git2::Oid;
+use git2::{Delta, Oid};
 use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, IndexPath, h_flex, v_flex};
@@ -15,8 +15,8 @@ use gpui_kit::{
 use crate::changes::history::view::panes::note;
 use crate::changes::labels;
 use crate::changes::path::diff_path;
-use crate::i18n;
 use crate::repository::{CommitEntry, CommitFile, RefEntry, WorktreeEntry};
+use crate::{i18n, theme};
 
 pub struct DockList<T> {
     rows: Vec<Row<T>>,
@@ -117,7 +117,10 @@ impl<T: 'static> ListDelegate for DockList<T> {
                         div()
                             .flex_shrink_0()
                             .text_xs()
-                            .text_color(muted)
+                            .text_color(
+                                row.file_status
+                                    .map_or(muted, |status| theme::file_status_color(status, cx)),
+                            )
                             .when(row.is_commit, |this| {
                                 this.font_family(cx.theme().mono_font_family.clone())
                             })
@@ -194,6 +197,7 @@ pub struct Row<T> {
     title: SharedString,
     subtitle: Option<SharedString>,
     trailing: Option<SharedString>,
+    file_status: Option<Delta>,
     search: String,
     is_commit: bool,
     is_merge: bool,
@@ -209,6 +213,7 @@ impl<T> Row<T> {
             title,
             subtitle: None,
             trailing: None,
+            file_status: None,
             is_commit: false,
             is_merge: false,
         }
@@ -287,8 +292,11 @@ impl Row<Option<RefKey>> {
 impl Row<CommitFile> {
     pub fn file(file: &CommitFile) -> Self {
         let path = diff_path(file.path(), file.previous_path());
-        Self::new(format!("{:?}:{:?}", file.previous_path(), file.path()), file.clone(), path)
-            .trailing(SharedString::new_static(i18n::status(file.status_label())))
+        let mut row =
+            Self::new(format!("{:?}:{:?}", file.previous_path(), file.path()), file.clone(), path)
+                .trailing(SharedString::new_static(i18n::status(file.status_label())));
+        row.file_status = Some(file.status());
+        row
     }
 }
 

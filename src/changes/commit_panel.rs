@@ -12,8 +12,8 @@ use gpui_kit::{
     ParentElement as _, Render, Styled as _, Subscription, Task, Window, div, rems,
 };
 
-use crate::i18n;
 use crate::repository::{ChangeGroup, CommitMode, GitWorktree, RepositorySnapshot, Upstream};
+use crate::{i18n, theme};
 
 pub enum CommitPanelEvent {
     BusyChanged,
@@ -125,10 +125,11 @@ impl CommitPanel {
         cx: &mut Context<Self>,
     ) {
         let entity = cx.weak_entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
+        window.open_alert_dialog(cx, move |dialog, _, cx| {
             let entity = entity.clone();
             let repository = Rc::clone(&repository);
             dialog
+                .bg(theme::popup_surface(cx))
                 .confirm()
                 .title(i18n::amend_confirm_title())
                 .description(i18n::amend_confirm_description())
@@ -174,11 +175,12 @@ impl CommitPanel {
     ) {
         let entity = cx.weak_entity();
         let description = i18n::push_confirm_description(target.label());
-        window.open_alert_dialog(cx, move |dialog, _, _| {
+        window.open_alert_dialog(cx, move |dialog, _, cx| {
             let entity = entity.clone();
             let repository = Rc::clone(&repository);
             let target = target.clone();
             dialog
+                .bg(theme::popup_surface(cx))
                 .confirm()
                 .title(i18n::push_confirm_title())
                 .description(description.clone())
@@ -267,6 +269,11 @@ impl Render for CommitPanel {
             )
             .child(
                 Textarea::new(&self.message)
+                    .bg(if !open || busy {
+                        theme::disabled_input_surface(cx)
+                    } else {
+                        theme::editor_surface(cx)
+                    })
                     .flex_1()
                     .min_h(rems(2.5))
                     .disabled(!open || busy)

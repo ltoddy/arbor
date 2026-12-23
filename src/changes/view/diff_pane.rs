@@ -1,7 +1,7 @@
 use std::fmt::Display;
 use std::mem;
 
-use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonGroup};
 use gpui_kit::component::diff::{
     Diff, DiffChangeIndicator, DiffFile, DiffHoverHighlight, DiffHunkSeparator, DiffMode, DiffSide,
     DiffState,
@@ -13,13 +13,13 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
 };
 
 use crate::changes::path::diff_path;
 use crate::changes::view::ChangesView;
 use crate::repository::ChangeGroup;
-use crate::{i18n, settings};
+use crate::{i18n, settings, theme};
 
 #[derive(Default)]
 pub enum PatchStatus {
@@ -79,8 +79,9 @@ impl PatchStatus {
 }
 
 impl ChangesView {
-    pub fn diff_panel(&mut self, window: &Window, cx: &Context<Self>) -> Div {
-        let panel = v_flex().size_full().min_w_0().min_h_0();
+    pub fn diff_panel(&mut self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let surface = theme::editor_surface(cx);
+        let panel = theme::panel(surface).id("diff-panel").test_support();
         let selection: Option<(SharedString, SharedString, SharedString)> =
             if let Some((id, file)) = &self.historical_diff {
                 let hash = id.to_string();
@@ -124,6 +125,8 @@ impl ChangesView {
                     .any(|file: &DiffFile| file.additions() > 0 || file.deletions() > 0);
                 Diff::new(&self.diff)
                     .size_full()
+                    .bg(surface)
+                    .text_color(theme::editor_foreground(cx))
                     .header_visible(!text_patch)
                     .soft_wrap(settings::wrap_diff_lines(cx))
                     .hunk_separator(DiffHunkSeparator::LineInfo)
@@ -158,7 +161,6 @@ impl ChangesView {
             .gap_2()
             .px_3()
             .py_1()
-            .bg(cx.theme().sidebar)
             .border_b_1()
             .border_color(cx.theme().border)
             .child(
@@ -217,15 +219,18 @@ impl ChangesView {
         h_flex()
             .min_w_0()
             .flex_shrink_0()
+            .mx_1p5()
+            .mt_0p5()
+            .h_10()
             .gap_2()
             .px_3()
-            .py_2()
-            .border_b_1()
+            .rounded_md()
+            .border_1()
             .border_color(cx.theme().border)
+            .bg(theme::diff_toolbar_surface(cx))
             .child(
-                Button::new("previous-change")
+                theme::toolbar_button("previous-change", cx)
                     .small()
-                    .ghost()
                     .label(i18n::previous())
                     .tooltip(i18n::previous_change())
                     .disabled(!navigable)
@@ -234,9 +239,8 @@ impl ChangesView {
                     })),
             )
             .child(
-                Button::new("next-change")
+                theme::toolbar_button("next-change", cx)
                     .small()
-                    .ghost()
                     .label(i18n::next())
                     .tooltip(i18n::next_change())
                     .disabled(!navigable)
@@ -252,9 +256,8 @@ impl ChangesView {
                     .border_color(cx.theme().border)
                     .pl_2()
                     .child(
-                        Button::new("previous-file")
+                        theme::toolbar_button("previous-file", cx)
                             .small()
-                            .ghost()
                             .icon(IconName::ChevronLeft)
                             .accessibility_label(i18n::previous_file())
                             .tooltip(i18n::previous_file())
@@ -272,9 +275,8 @@ impl ChangesView {
                             .child(i18n::file_position(position + 1, total)),
                     )
                     .child(
-                        Button::new("next-file")
+                        theme::toolbar_button("next-file", cx)
                             .small()
-                            .ghost()
                             .icon(IconName::ChevronRight)
                             .accessibility_label(i18n::next_file())
                             .tooltip(i18n::next_file())
@@ -315,20 +317,19 @@ impl ChangesView {
             .border_b_1()
             .border_color(cx.theme().border);
         match self.missing_diff_side() {
-            Some(DiffSide::Original) => row.child(div().px_3().py_1().child(modified)),
-            Some(DiffSide::Modified) => row.child(div().px_3().py_1().child(original)),
+            Some(DiffSide::Original) => row.child(div().p_1p5().child(modified)),
+            Some(DiffSide::Modified) => row.child(div().p_1p5().child(original)),
             _ if self.diff.read(cx).mode() == DiffMode::Split => row
                 .child(
                     div()
                         .w_1_2()
-                        .px_3()
-                        .py_1()
+                        .p_1p5()
                         .border_r_1()
                         .border_color(cx.theme().border)
                         .child(original),
                 )
-                .child(div().w_1_2().px_3().py_1().child(modified)),
-            _ => row.child(div().px_3().py_1().child(format!("{original} → {modified}"))),
+                .child(div().w_1_2().p_1p5().child(modified)),
+            _ => row.child(div().p_1p5().child(format!("{original} → {modified}"))),
         }
     }
 }

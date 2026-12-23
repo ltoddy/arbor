@@ -16,8 +16,8 @@ use gpui_kit::{
 
 use crate::changes::history::view::list::Rows;
 use crate::changes::history::view::{Details, HistoryEvent, HistoryView};
-use crate::i18n;
 use crate::repository::CommitDetails;
+use crate::{i18n, theme};
 
 impl HistoryView {
     pub fn render_log(&self, window: &Window, cx: &App) -> Div {
@@ -31,7 +31,6 @@ impl HistoryView {
                             .size_full()
                             .min_w_0()
                             .min_h_0()
-                            .bg(cx.theme().sidebar)
                             .text_color(cx.theme().sidebar_foreground)
                             .child(search_field(i18n::filter_refs(), &self.ref_filter, cx))
                             .child(list_panel("history-refs", &self.refs, window, cx)),
@@ -236,6 +235,7 @@ fn list_panel<T: 'static>(
 fn search_field(label: &'static str, input: &Entity<InputState>, cx: &App) -> Div {
     div().flex_shrink_0().min_w_0().px_3().py_1().child(
         Input::new(input)
+            .bg(theme::editor_surface(cx))
             .small()
             .aria_label(SharedString::new_static(label))
             .cleanable(true)

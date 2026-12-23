@@ -4,10 +4,14 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
-use git2::{Repository, Signature};
+use git2::{Delta, Repository, Signature};
 use gpui_kit::component::diff::DiffMode;
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::test::{TestAppContextExt as _, TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Role, TestAppContext, WindowOptions};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Entity, Hsla, Role, TestAppContext, WindowOptions, point, px,
+    rgb,
+};
 
 use crate::changes::view::ChangesView;
 use crate::repository::{WatchChanges, Worktree};
@@ -20,7 +24,10 @@ async fn open_changes_from_snapshot(
         .expect("open fixture worktree")
         .into_snapshot()
         .expect("read fixture worktree snapshot");
-    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::theme::install(cx);
+    });
     cx.update(move |cx| {
         gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             cx.new(|cx| {
@@ -147,4 +154,96 @@ async fn one_sided_diffs_do_not_change_the_display_preference(cx: &mut TestAppCo
         assert_eq!(view.read(cx).diff.read(cx).mode(), DiffMode::Unified, "restore the choice");
     })
     .expect("verify the display preference survives file navigation");
+}
+
+#[gpui_kit::test]
+async fn palettes_keep_aligned_gaps_and_resizable_panels(cx: &mut TestAppContext) {
+    let (handle, _) = cx
+        .update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install(cx);
+            gpui_kit::open_window(crate::new_window_options(cx), cx, |window, cx| {
+                cx.new(|cx| ChangesView::new(None, window, cx))
+            })
+        })
+        .await
+        .expect("open the workspace to check the panels");
+
+    cx.update_window(handle, |_, window, cx| {
+        for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::Light] {
+            let (name, window_color, panel_color, selection_color, tab_color, modified_color) =
+                match mode {
+                    ThemeMode::Light => {
+                        ("Arbor Light", 0xe9eaee, 0xffffff, 0xd0dffe, 0xe3ebfe, 0x0033b3)
+                    },
+                    ThemeMode::Dark => {
+                        ("Arbor Dark", 0x26282c, 0x191a1c, 0x2a4371, 0x233558, 0x70aeff)
+                    },
+                };
+            Theme::change(mode, None, cx);
+            window.render_frame(cx);
+            assert_eq!(cx.theme().theme_name().as_ref(), name);
+
+            let sidebar = window.find("changes-sidebar").bounds();
+            let diff = window.find("diff-panel").bounds();
+            let history = window.find("history-panel").bounds();
+            assert_eq!(sidebar.top(), diff.top());
+            assert_eq!(sidebar.bottom(), history.bottom());
+            assert_eq!(diff.left(), history.left());
+            assert_eq!(diff.right(), history.right());
+            let gap = diff.left() - sidebar.right();
+            assert!(gap > px(0.), "panels should not touch");
+            assert_eq!(gap, history.top() - diff.bottom());
+
+            assert_eq!(cx.theme().background, rgb(window_color).into());
+            assert_eq!(cx.theme().accent, rgb(selection_color).into());
+            let quads = window.painted_quads();
+            let scale = window.scale_factor();
+            for bounds in [sidebar, diff, history] {
+                assert!(
+                    quads.iter().any(|quad| {
+                        quad.bounds == bounds.scale(scale)
+                            && quad.background.as_solid() == Some(rgb(panel_color).into())
+                            && quad.corner_radii.top_left == px(crate::theme::ISLAND_RADIUS).scale(scale)
+                    }),
+                    "every panel should paint the opaque fill and rounded corners in {name}"
+                );
+            }
+            let tab = window.find("history-log-tab").bounds().scale(scale);
+            assert!(
+                quads.iter().any(|quad| {
+                    quad.bounds == tab && quad.background.as_solid() == Some(rgb(tab_color).into())
+                }),
+                "selected tab in {name}; bounds {tab:?}, expected {:?}, token {:?}, local quads {:?}",
+                Hsla::from(rgb(tab_color)), cx.theme().tab_active,
+                quads.iter().filter(|quad| quad.bounds.intersects(&tab)).collect::<Vec<_>>(),
+            );
+            assert_eq!(
+                crate::theme::file_status_color(Delta::Modified, cx),
+                rgb(modified_color).into(),
+            );
+        }
+
+        window.click("history-worktrees-tab", cx);
+        assert_eq!(window.find("history-worktrees-tab").focused(), Some(true));
+        window.press("left", cx);
+        assert_eq!(window.find("history-log-tab").focused(), Some(true));
+        window.press("enter", cx);
+
+        let sidebar = window.find("changes-sidebar").bounds();
+        let diff = window.find("diff-panel").bounds();
+        let handle_x = (sidebar.right() + diff.left()) / 2.;
+        let handle_y = sidebar.center().y;
+        window.drag(point(handle_x, handle_y), point(handle_x + px(40.), handle_y), cx);
+        assert!(window.find("changes-sidebar").bounds().size.width > sidebar.size.width);
+
+        window.click("toggle-changes-sidebar", cx);
+        window.click("toggle-history", cx);
+        assert!(window.try_find("changes-sidebar").is_none());
+        assert!(window.try_find("history-panel").is_none());
+        let expanded = window.find("diff-panel").bounds();
+        assert_eq!(expanded.left(), sidebar.left());
+        assert_eq!(expanded.bottom(), sidebar.bottom());
+    })
+    .expect("validate original pane resizing and visibility with the new theme");
 }
