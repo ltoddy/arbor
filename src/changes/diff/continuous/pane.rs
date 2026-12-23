@@ -3,16 +3,17 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::assets::IconName;
+use gpui_kit::base::ScrollbarPlacement;
 use gpui_kit::component::diff::{DiffLinePosition, DiffSide};
 use gpui_kit::component::input::{
-    Editor, EditorState, FoldRange, GutterDecoration, LineDecoration, LineDecorationProvider,
-    OverviewRulerDecoration, OverviewRulerLane, RangeDecoration, RangeDecorationStyle, RopeExt,
-    TabSize,
+    Editor, EditorState, FoldRange, GutterDecoration, GutterStyle, LineDecoration,
+    LineDecorationProvider, OverviewRulerDecoration, OverviewRulerLane, RangeDecoration,
+    RangeDecorationStyle, RopeExt, TabSize,
 };
 use gpui_kit::component::{ActiveTheme, Side, Theme};
 use gpui_kit::{
-    App, AppContext, Context, Entity, Hsla, SharedString, Styled, Subscription, Window, relative,
+    App, AppContext, Context, Entity, Hsla, SharedString, Styled, Subscription, Window, px,
+    relative,
 };
 
 use crate::changes::diff::continuous::document::ContinuousDocument;
@@ -39,10 +40,15 @@ impl Pane {
                 DiffSide::Original => Side::Right,
                 DiffSide::Modified => Side::Left,
             };
+            let scrollbar_placement = match side {
+                DiffSide::Original => ScrollbarPlacement::BottomLeft,
+                DiffSide::Modified => ScrollbarPlacement::BottomRight,
+            };
             let mut state = EditorState::new(window, cx)
                 .language(language)
                 .line_number(true)
                 .gutter_side(gutter)
+                .scrollbar_placement(scrollbar_placement)
                 .soft_wrap(false)
                 .tab_size(pane_tab_size())
                 .scroll_beyond_last_line(Some(0))
@@ -75,10 +81,14 @@ impl Pane {
     }
 
     pub fn element(&self, cx: &App) -> Editor {
+        let gutter = GutterStyle::default()
+            .with_gap(px(2.))
+            .with_line_number_font_size(cx.theme().mono_font_size - px(2.));
         Editor::new(&self.editor)
             .readonly(true)
             .bordered(false)
             .appearance(false)
+            .gutter_style(gutter)
             .font_family(cx.theme().mono_font_family.clone())
             .text_size(cx.theme().mono_font_size)
             .aria_label(self.path.clone())
@@ -275,11 +285,6 @@ impl PaneRows {
         let base = crate::theme::editor_surface_theme(theme);
         let paired = base.blend(theme.info.opacity(0.12));
         let unpaired = base.blend(tint.opacity(0.12));
-        let icon = match self.side {
-            DiffSide::Original => IconName::Minus,
-            DiffSide::Modified => IconName::Plus,
-        }
-        .path();
         let mut lines = Vec::new();
         for band in &changes[first..] {
             let rows = band.rows(self.side);
@@ -288,10 +293,8 @@ impl PaneRows {
             }
             let split = rows.start + rows.len().min(band.rows(self.other()).len());
             for row in rows.start.max(visible.start)..rows.end.min(visible.end) {
-                let (bg, fg) = if row < split { (paired, theme.info) } else { (unpaired, tint) };
-                lines.push(
-                    LineDecoration::new(row).with_background(bg).with_gutter_icon(icon.clone(), fg),
-                );
+                let bg = if row < split { paired } else { unpaired };
+                lines.push(LineDecoration::new(row).with_background(bg));
             }
         }
         let search = self.search.borrow();
@@ -310,7 +313,7 @@ impl PaneRows {
 
 impl LineDecorationProvider for PaneRows {
     fn has_gutter_icons(&self) -> bool {
-        true
+        false
     }
 
     fn line_decorations(&self, visible: Range<usize>, cx: &App) -> Vec<LineDecoration> {

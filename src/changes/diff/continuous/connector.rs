@@ -55,7 +55,7 @@ pub fn connector(
             });
         },
     )
-    .w_12()
+    .w_4()
     .flex_shrink_0()
     .h_full()
 }
