@@ -26,7 +26,7 @@ impl HistoryView {
             h_resizable("history-log-columns")
                 .with_state(&self.log_split)
                 .child(
-                    resizable_panel().w(relative(0.20)).size_range(unit * 6. ..unit * 18.).child(
+                    resizable_panel().w(relative(0.18)).size_range(unit * 6. ..unit * 18.).child(
                         v_flex()
                             .size_full()
                             .min_w_0()
@@ -38,13 +38,13 @@ impl HistoryView {
                 )
                 .child(
                     resizable_panel()
-                        .w(relative(0.47))
+                        .w(relative(0.50))
                         .size_range(unit * 8. ..Pixels::MAX)
                         .child(self.render_commits(window, cx)),
                 )
                 .child(
                     resizable_panel()
-                        .w(relative(0.33))
+                        .w(relative(0.32))
                         .size_range(unit * 7. ..Pixels::MAX)
                         .child(self.render_details(window, cx)),
                 ),

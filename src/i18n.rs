@@ -1,6 +1,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::App;
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -435,6 +437,23 @@ pub fn relative_time(timestamp: i64) -> String {
         Language::English => format!("{count} {unit} ago"),
         Language::Chinese if delta < 0 => format!("{count} {unit}后"),
         Language::Chinese => format!("{count} {unit}前"),
+    }
+}
+
+pub fn absolute_time(timestamp: i64) -> String {
+    let Ok(ts) = Timestamp::from_second(timestamp) else {
+        return unknown_time().to_owned();
+    };
+    let timezone = TimeZone::try_system().unwrap_or(TimeZone::UTC);
+    let local = ts.to_zoned_datetime(timezone);
+    let year = local.year();
+    let month = local.month();
+    let day = local.day();
+    let hour = local.hour();
+    let minute = local.minute();
+    match Language::current() {
+        Language::Chinese => format!("{year}/{month}/{day} {hour:02}:{minute:02}"),
+        Language::English => format!("{year}/{month}/{day}, {hour:02}:{minute:02}"),
     }
 }
 

@@ -64,40 +64,24 @@ impl<T: 'static> ListDelegate for DockList<T> {
     fn render_item(
         &mut self,
         ix: IndexPath,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<ListState<Self>>,
     ) -> Option<Self::Item> {
         let row = self.row(ix)?;
-        let title = row.title.clone();
-        let tooltip = row.accessibility_label();
         let muted = cx.theme().muted_foreground;
         let marker = cx.theme().primary;
-        let trailing: Option<AnyElement> = if let Some(status) = row.file_status {
-            Some(
-                labels::file_status_trailing(status, row.file_stats.unwrap_or_default(), cx)
-                    .into_any_element(),
-            )
-        } else {
-            row.trailing.clone().map(|trailing| {
-                div()
-                    .flex_shrink_0()
-                    .text_xs()
-                    .text_color(muted)
-                    .when(row.is_commit, |this| {
-                        this.font_family(cx.theme().mono_font_family.clone())
-                    })
-                    .child(trailing)
-                    .into_any_element()
-            })
-        };
-        Some(
-            ListItem::new(row.key.clone()).py_0p5().child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap_2()
-                    .when(row.is_commit, |this| {
-                        this.child(
+        let rem = window.rem_size();
+
+        if row.is_commit {
+            let tooltip = row.tooltip_text();
+            return Some(
+                ListItem::new(row.key.clone()).py_0p5().child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_2()
+                        .items_center()
+                        .child(
                             div()
                                 .size_2()
                                 .flex_shrink_0()
@@ -106,7 +90,62 @@ impl<T: 'static> ListDelegate for DockList<T> {
                                 .border_color(marker)
                                 .when(row.is_merge, |this| this.bg(marker)),
                         )
-                    })
+                        .child(
+                            div()
+                                .id("history-row-title")
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .child(row.title.clone())
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(tooltip.clone())
+                                        .max_w(window.rem_size() * 42.)
+                                        .build(window, cx)
+                                }),
+                        )
+                        .child(
+                            div()
+                                .w(rem * 7.5)
+                                .min_w_0()
+                                .flex_shrink_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(row.author.clone().unwrap_or_default()),
+                        )
+                        .child(
+                            div()
+                                .w(rem * 8.75)
+                                .flex_shrink_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(muted)
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .child(row.date.clone().unwrap_or_default()),
+                        ),
+                ),
+            );
+        }
+
+        let title = row.title.clone();
+        let tooltip = row.accessibility_label();
+        let trailing: Option<AnyElement> = if let Some(status) = row.file_status {
+            Some(
+                labels::file_status_trailing(status, row.file_stats.unwrap_or_default(), cx)
+                    .into_any_element(),
+            )
+        } else {
+            row.trailing.clone().map(|trailing| {
+                div().flex_shrink_0().text_xs().text_color(muted).child(trailing).into_any_element()
+            })
+        };
+        Some(
+            ListItem::new(row.key.clone()).py_0p5().child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
                     .child(
                         v_flex()
                             .flex_1()
@@ -115,7 +154,7 @@ impl<T: 'static> ListDelegate for DockList<T> {
                                 div()
                                     .id("history-row-title")
                                     .truncate()
-                                    .when(!row.is_commit, |this| this.text_ellipsis_start())
+                                    .text_ellipsis_start()
                                     .text_sm()
                                     .child(title)
                                     .tooltip(move |window, cx| {
@@ -203,6 +242,9 @@ pub struct Row<T> {
     title: SharedString,
     subtitle: Option<SharedString>,
     trailing: Option<SharedString>,
+    author: Option<SharedString>,
+    date: Option<SharedString>,
+    relative: Option<SharedString>,
     file_status: Option<Delta>,
     file_stats: Option<LineStats>,
     search: String,
@@ -220,6 +262,9 @@ impl<T> Row<T> {
             title,
             subtitle: None,
             trailing: None,
+            author: None,
+            date: None,
+            relative: None,
             file_status: None,
             file_stats: None,
             is_commit: false,
@@ -252,15 +297,41 @@ impl<T> Row<T> {
     }
 
     fn accessibility_label(&self) -> SharedString {
-        match (&self.subtitle, &self.trailing) {
-            (Some(subtitle), Some(trailing)) => {
-                format!("{}, {subtitle}, {trailing}", self.title).into()
-            },
-            (Some(detail), None) | (None, Some(detail)) => {
-                format!("{}, {detail}", self.title).into()
-            },
-            (None, None) => self.title.clone(),
+        let mut label = self.title.to_string();
+        for part in [&self.author, &self.date, &self.subtitle, &self.trailing].into_iter().flatten()
+        {
+            label.push_str(", ");
+            label.push_str(part);
         }
+        label.into()
+    }
+
+    fn tooltip_text(&self) -> SharedString {
+        if !self.is_commit {
+            return self.accessibility_label();
+        }
+        let mut lines = vec![self.title.to_string()];
+        let mut meta = String::new();
+        if let Some(author) = &self.author {
+            meta.push_str(author);
+        }
+        if let Some(date) = &self.date {
+            if !meta.is_empty() {
+                meta.push_str(" · ");
+            }
+            meta.push_str(date);
+        }
+        if let Some(relative) = &self.relative {
+            meta.push_str(&format!(" ({relative})"));
+        }
+        if self.is_merge {
+            meta.push_str(&format!(" · {}", i18n::merge()));
+        }
+        if !meta.is_empty() {
+            lines.push(meta);
+        }
+        lines.push(self.key.to_string());
+        lines.join("\n").into()
     }
 }
 
@@ -269,19 +340,30 @@ impl Row<Oid> {
         let id = entry.id();
         let hash = id.to_string();
         let merge = entry.parents().len() > 1;
-        let age = i18n::relative_time(entry.time());
-        let kind = if merge { format!(" · {}", i18n::merge()) } else { String::new() };
         let subject = if entry.summary().is_empty() {
             SharedString::new_static(i18n::no_subject())
         } else {
             SharedString::from(entry.summary())
         };
-        let short_hash = format!("{hash:.7}");
-        let mut row = Self::new(hash, id, subject)
-            .subtitle(format!("{} · {age}{kind}", entry.author()))
-            .trailing(short_hash);
+        let author = SharedString::from(entry.author());
+        let date = SharedString::from(i18n::absolute_time(entry.time()));
+        let relative = SharedString::from(i18n::relative_time(entry.time()));
+        let mut row = Self::new(hash, id, subject);
+        row.search.push(' ');
+        row.search.push_str(&author.as_ref().to_lowercase());
+        row.search.push(' ');
+        row.search.push_str(&date.as_ref().to_lowercase());
+        row.search.push(' ');
+        row.search.push_str(&relative.as_ref().to_lowercase());
+        if merge {
+            row.search.push(' ');
+            row.search.push_str(i18n::merge());
+        }
         row.search.push(' ');
         row.search.push_str(&row.key);
+        row.author = Some(author);
+        row.date = Some(date);
+        row.relative = Some(relative);
         row.is_commit = true;
         row.is_merge = merge;
         row

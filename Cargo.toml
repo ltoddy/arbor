@@ -62,10 +62,11 @@ gpui-kit = { version = "1.1", default-features = false, features = [
     "tree-sitter-yaml",
     "tree-sitter-zig",
 ] }
+imara-diff = "0.2"
+jiff = "1.1"
 notify = "9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-similar = "3.3"
 thiserror = "2"
 
 [dev-dependencies]
