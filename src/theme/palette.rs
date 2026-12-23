@@ -35,6 +35,7 @@ pub struct Palette {
     success: u32,
     danger: u32,
     warning: u32,
+    moved: u32,
     scrollbar_thumb: u32,
     scrollbar_thumb_hover: u32,
     file_added: u32,
@@ -84,6 +85,7 @@ impl Palette {
             success: 0x3385_55ff,
             danger: 0xc54e_58ff,
             warning: 0xa569_06ff,
+            moved: 0x7a52_d6ff,
             scrollbar_thumb: 0x8080_8059,
             scrollbar_thumb_hover: 0x8080_808c,
             file_added: 0x067d_17ff,
@@ -124,6 +126,7 @@ impl Palette {
             success: 0x6db0_83ff,
             danger: 0xf57e_84ff,
             warning: 0xd596_37ff,
+            moved: 0xb39d_f5ff,
             scrollbar_thumb: 0x8080_8059,
             scrollbar_thumb_hover: 0x8080_808c,
             file_added: 0x73bd_79ff,
@@ -167,6 +170,10 @@ impl Palette {
 
     pub fn popup(&self) -> Hsla {
         rgba(self.popover).into()
+    }
+
+    pub fn moved(&self) -> Hsla {
+        rgba(self.moved).into()
     }
 
     pub fn error_surface(&self) -> Hsla {

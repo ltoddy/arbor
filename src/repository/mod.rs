@@ -7,7 +7,8 @@ mod worktree;
 pub use self::commands::{CommitMode, GitWorktree, Upstream};
 pub use self::diff_ops::{DiffAction, DiffRequest};
 pub use self::diff_patch::{
-    ChangeBlock, DiffPatch, LineEndpoint, LineSelection, PatchError, PatchScope, SourceSide,
+    ChangeBlock, DiffPatch, LineEndpoint, LineSelection, MoveBlock, PatchError, PatchScope,
+    SourceSide, detect_move_blocks,
 };
 pub use self::error::RepositoryError;
 pub use self::worktree::{

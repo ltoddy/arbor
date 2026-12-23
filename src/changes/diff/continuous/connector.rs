@@ -9,9 +9,11 @@ use gpui_kit::{
 };
 
 use crate::changes::diff::continuous::document::{ChangeBand, ContinuousDocument};
+use crate::repository::MoveBlock;
 
 pub fn connector(
     document: Arc<ContinuousDocument>,
+    moves: Arc<Vec<MoveBlock>>,
     original: Entity<EditorState>,
     modified: Entity<EditorState>,
 ) -> impl IntoElement {
@@ -31,12 +33,35 @@ pub fn connector(
                 return;
             }
 
-            let changes = visible_changes(document.changes(), left, right);
             let theme = cx.theme();
+            let move_color = crate::theme::moved_accent_theme(theme);
+            let move_left: Vec<Range<usize>> =
+                moves.iter().map(|m| move_range(m.original_start(), m.original_end())).collect();
+            let move_right: Vec<Range<usize>> =
+                moves.iter().map(|m| move_range(m.modified_start(), m.modified_end())).collect();
+
             window.with_content_mask(Some(mask), |window| {
+                for block in moves.iter() {
+                    let left_rows = move_range(block.original_start(), block.original_end());
+                    let right_rows = move_range(block.modified_start(), block.modified_end());
+                    let (Some(left_y), Some(right_y)) =
+                        (band_y(original, left_rows), band_y(modified, right_rows))
+                    else {
+                        continue;
+                    };
+                    if let Some(path) = move_curve_path(bounds, left_y, right_y) {
+                        window.paint_path(path, move_color.opacity(0.42));
+                    }
+                }
+
+                let changes = visible_changes(document.changes(), left, right);
                 for change in changes {
                     let old = change.rows(DiffSide::Original);
                     let new = change.rows(DiffSide::Modified);
+                    if ranges_overlap_any(&old, &move_left) || ranges_overlap_any(&new, &move_right)
+                    {
+                        continue;
+                    }
                     let color = if old.is_empty() {
                         theme.success
                     } else if new.is_empty() {
@@ -55,9 +80,65 @@ pub fn connector(
             });
         },
     )
-    .w_12()
+    .w_16()
     .flex_shrink_0()
     .h_full()
+}
+
+fn move_range(start: u32, end: u32) -> Range<usize> {
+    (start.saturating_sub(1) as usize)..(end as usize)
+}
+
+fn ranges_overlap_any(range: &Range<usize>, others: &[Range<usize>]) -> bool {
+    others.iter().any(|other| range.start < other.end && other.start < range.end)
+}
+
+fn move_curve_path(
+    bounds: Bounds<Pixels>,
+    left: Range<Pixels>,
+    right: Range<Pixels>,
+) -> Option<Path> {
+    let x0 = f32::from(bounds.left());
+    let x1 = f32::from(bounds.right());
+    let y0 = f32::from((left.start + left.end) * 0.5);
+    let y1 = f32::from((right.start + right.end) * 0.5);
+    let cx = (x0 + x1) * 0.5;
+    const SAMPLES: usize = 28;
+    let mut center = Vec::with_capacity(SAMPLES + 1);
+    for i in 0..=SAMPLES {
+        let t = i as f32 / SAMPLES as f32;
+        let mt = 1.0 - t;
+        let mt2 = mt * mt;
+        let t2 = t * t;
+        let x = mt2 * mt * x0 + 3.0 * mt2 * t * cx + 3.0 * mt * t2 * cx + t2 * t * x1;
+        let y = mt2 * mt * y0 + 3.0 * mt2 * t * y0 + 3.0 * mt * t2 * y1 + t2 * t * y1;
+        center.push((x, y));
+    }
+    let half_width = 1.1;
+    let mut upper = Vec::with_capacity(center.len());
+    let mut lower = Vec::with_capacity(center.len());
+    for i in 0..center.len() {
+        let prev = center[i.saturating_sub(1)];
+        let next = center[(i + 1).min(center.len() - 1)];
+        let dx = next.0 - prev.0;
+        let dy = next.1 - prev.1;
+        let len = dx.hypot(dy).max(0.001);
+        let nx = -dy / len * half_width;
+        let ny = dx / len * half_width;
+        let (x, y) = center[i];
+        upper.push(point(px(x + nx), px(y + ny)));
+        lower.push(point(px(x - nx), px(y - ny)));
+    }
+    let mut builder = PathBuilder::fill();
+    builder.move_to(upper[0]);
+    for p in &upper[1..] {
+        builder.line_to(*p);
+    }
+    for p in lower.iter().rev() {
+        builder.line_to(*p);
+    }
+    builder.close();
+    builder.build().ok()
 }
 
 pub fn boundary_lines(

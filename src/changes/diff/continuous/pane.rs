@@ -16,6 +16,7 @@ use gpui_kit::{
 };
 
 use crate::changes::diff::continuous::document::ContinuousDocument;
+use crate::repository::MoveBlock;
 
 pub struct Pane {
     editor: Entity<EditorState>,
@@ -29,6 +30,7 @@ impl Pane {
     pub fn new(
         side: DiffSide,
         document: Arc<ContinuousDocument>,
+        moves: Arc<Vec<MoveBlock>>,
         path: SharedString,
         language: SharedString,
         window: &mut Window,
@@ -54,7 +56,7 @@ impl Pane {
             state.set_readonly(true, cx);
             state
         });
-        let rows = Rc::new(PaneRows::new(side, document));
+        let rows = Rc::new(PaneRows::new(side, document, moves));
         let theme = rows.install(&editor, cx);
         let folds = Rc::new(RefCell::new(ContextFolds::default()));
         let observed = folds.clone();
@@ -184,12 +186,38 @@ impl ContextFolds {
 struct PaneRows {
     side: DiffSide,
     document: Arc<ContinuousDocument>,
+    move_rows: Vec<Range<usize>>,
     search: RefCell<SearchRows>,
 }
 
 impl PaneRows {
-    fn new(side: DiffSide, document: Arc<ContinuousDocument>) -> Self {
-        Self { side, document, search: RefCell::default() }
+    fn new(side: DiffSide, document: Arc<ContinuousDocument>, moves: Arc<Vec<MoveBlock>>) -> Self {
+        let move_rows = moves
+            .iter()
+            .filter_map(|block| {
+                let (start, end) = match side {
+                    DiffSide::Original => (block.original_start(), block.original_end()),
+                    DiffSide::Modified => (block.modified_start(), block.modified_end()),
+                };
+                let start = start.checked_sub(1)? as usize;
+                Some(start..end as usize)
+            })
+            .collect();
+        Self { side, document, move_rows, search: RefCell::default() }
+    }
+
+    fn move_range_at(&self, row: usize) -> Option<&Range<usize>> {
+        self.move_rows.iter().find(|range| range.contains(&row))
+    }
+
+    fn row_at_byte(&self, offset: usize) -> usize {
+        let text = self.document.text(self.side);
+        let offset = offset.min(text.len());
+        text[..offset].bytes().filter(|byte| *byte == b'\n').count()
+    }
+
+    fn is_moved_byte_range(&self, range: &Range<usize>) -> bool {
+        self.move_range_at(self.row_at_byte(range.start)).is_some()
     }
 
     fn other(&self) -> DiffSide {
@@ -234,6 +262,7 @@ impl PaneRows {
                     .changes()
                     .iter()
                     .flat_map(|band| band.inline_spans(rows.side))
+                    .filter(|range| !rows.is_moved_byte_range(range))
                     .map(|range| {
                         RangeDecoration::new(range.clone())
                             .with_style(RangeDecorationStyle::Fill)
@@ -245,7 +274,9 @@ impl PaneRows {
             gutter.set(
                 bands
                     .iter()
-                    .filter(|(_, shorter)| *shorter)
+                    .filter(|(bytes, shorter)| {
+                        *shorter && rows.move_range_at(rows.row_at_byte(bytes.start)).is_none()
+                    })
                     .map(|(bytes, _)| {
                         GutterDecoration::new(bytes.end..bytes.end).with_color(missing)
                     })
@@ -275,11 +306,16 @@ impl PaneRows {
         let base = crate::theme::editor_surface_theme(theme);
         let paired = base.blend(theme.info.opacity(0.12));
         let unpaired = base.blend(tint.opacity(0.12));
+        let moved_accent = crate::theme::moved_accent_theme(theme);
+        let moved_background = base.blend(moved_accent.opacity(0.13));
+        let moved_head_background = base.blend(moved_accent.opacity(0.20));
+        let moved_foreground = moved_accent;
         let icon = match self.side {
             DiffSide::Original => IconName::Minus,
             DiffSide::Modified => IconName::Plus,
         }
         .path();
+        let move_icon = IconName::ArrowRightLeft.path();
         let mut lines = Vec::new();
         for band in &changes[first..] {
             let rows = band.rows(self.side);
@@ -288,10 +324,21 @@ impl PaneRows {
             }
             let split = rows.start + rows.len().min(band.rows(self.other()).len());
             for row in rows.start.max(visible.start)..rows.end.min(visible.end) {
-                let (bg, fg) = if row < split { (paired, theme.info) } else { (unpaired, tint) };
-                lines.push(
-                    LineDecoration::new(row).with_background(bg).with_gutter_icon(icon.clone(), fg),
-                );
+                let decoration = if let Some(range) = self.move_range_at(row) {
+                    let is_head = row == range.start;
+                    let background = if is_head { moved_head_background } else { moved_background };
+                    let decoration = LineDecoration::new(row).with_background(background);
+                    if is_head {
+                        decoration.with_gutter_icon(move_icon.clone(), moved_foreground)
+                    } else {
+                        decoration
+                    }
+                } else {
+                    let (bg, fg) =
+                        if row < split { (paired, theme.info) } else { (unpaired, tint) };
+                    LineDecoration::new(row).with_background(bg).with_gutter_icon(icon.clone(), fg)
+                };
+                lines.push(decoration);
             }
         }
         let search = self.search.borrow();

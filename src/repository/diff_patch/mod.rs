@@ -2,12 +2,14 @@ use std::ops::RangeInclusive;
 
 mod block;
 mod error;
+mod moves;
 mod parse;
 mod selection;
 
 pub use self::block::ChangeBlock;
 use self::error::Result;
 pub use self::error::{PartialPatchError, PatchError};
+pub use self::moves::{MoveBlock, detect_move_blocks};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PatchDirection {
@@ -161,6 +163,10 @@ impl SourceLine {
 
     pub fn is_changed(&self) -> bool {
         matches!(self.origin(), '+' | '-')
+    }
+
+    pub fn content(&self) -> &str {
+        &self.content
     }
 }
 

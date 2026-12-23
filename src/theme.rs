@@ -100,3 +100,19 @@ pub fn panel_resize_handle() -> ResizeHandleRenderer {
 pub fn file_status_color(status: Delta, cx: &App) -> Hsla {
     Palette::for_mode(cx.theme().mode).file_status(status)
 }
+
+pub fn moved_accent(cx: &App) -> Hsla {
+    moved_accent_theme(cx.theme())
+}
+
+pub fn moved_accent_theme(theme: &Theme) -> Hsla {
+    Palette::for_mode(theme.mode).moved()
+}
+
+pub fn moved_background(cx: &App) -> Hsla {
+    moved_background_theme(cx.theme())
+}
+
+pub fn moved_background_theme(theme: &Theme) -> Hsla {
+    editor_surface_theme(theme).blend(moved_accent_theme(theme).opacity(0.22))
+}

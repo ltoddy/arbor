@@ -10,9 +10,12 @@ use crate::repository::{
     ChangeBlock, ChangeGroup, DiffAction, DiffPatch, LineEndpoint, PatchError, SourceSide,
 };
 
+mod moves;
 mod render;
 mod search;
 mod selection;
+
+pub use self::moves::render_move_banner;
 
 type Result<T> = std::result::Result<T, ToolError>;
 

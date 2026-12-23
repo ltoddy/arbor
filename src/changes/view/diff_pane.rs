@@ -1,12 +1,13 @@
 use std::fmt::Display;
 use std::mem;
 
+use gpui_kit::assets::IconName as AssetIconName;
 use gpui_kit::component::button::{Button, ButtonGroup};
 use gpui_kit::component::diff::{DiffMode, DiffSide};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _, StyledExt as _,
-    h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
+    StyledExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
     App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -172,6 +173,7 @@ impl ChangesView {
         let state = self.diff.read(cx);
         let mode = state.mode();
         let block_count = self.diff_view.read(cx).block_count();
+        let move_count = self.diff_view.read(cx).move_count();
         let split_available = self.diff_view.read(cx).split_available();
         let read_only = self.diff_view.read(cx).read_only();
         let navigable = self.patch_status.is_ready()
@@ -319,6 +321,7 @@ impl ChangesView {
                     .text_color(cx.theme().muted_foreground)
                     .children(navigable.then(|| i18n::changed_lines(differences))),
             )
+            .children(move_chip(move_count, cx))
             .children(file_index_button)
             .child(controls)
     }
@@ -373,4 +376,24 @@ fn adjacent_positions(position: usize, total: usize) -> (Option<usize>, Option<u
     let previous = position.checked_sub(1);
     let next = (position + 1 < total).then_some(position + 1);
     (previous, next)
+}
+
+fn move_chip(count: usize, cx: &App) -> Option<gpui_kit::Stateful<Div>> {
+    (count > 0).then(|| {
+        let tip = i18n::moved_blocks_tip();
+        h_flex()
+            .id("diff-move-count")
+            .flex_shrink_0()
+            .items_center()
+            .gap_1()
+            .rounded_md()
+            .bg(theme::moved_background(cx))
+            .px_1p5()
+            .py_0p5()
+            .text_xs()
+            .text_color(theme::moved_accent(cx))
+            .child(Icon::new(AssetIconName::ArrowRightLeft).xsmall())
+            .child(i18n::moved_blocks(count))
+            .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+    })
 }

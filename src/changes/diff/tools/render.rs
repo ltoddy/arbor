@@ -62,8 +62,13 @@ impl DiffView {
     pub fn render_unified(&self, marker_snapshot: ToolSnapshot, cx: &Context<Self>) -> AnyElement {
         let view = cx.weak_entity();
         let click_view = view.clone();
+        let move_view = view.clone();
+        let moves = self.moves.clone();
         let markers = self.change_markers(cx);
         let marked = !markers.is_empty();
+        let mut decorations = self.move_decorations(cx);
+        decorations.extend(self.line_decorations(cx));
+        let annotations = self.move_annotations(cx);
         let text_patch = self
             .state
             .read(cx)
@@ -78,7 +83,17 @@ impl DiffView {
             .change_indicator(DiffChangeIndicator::Bars)
             .hover_highlight(DiffHoverHighlight::LineNumber)
             .gutter_markers(markers)
-            .decorations(self.line_decorations(cx))
+            .decorations(decorations)
+            .annotations(annotations)
+            .render_annotation(move |annotation, window, cx| {
+                crate::changes::diff::tools::render_move_banner(
+                    move_view.clone(),
+                    moves.clone(),
+                    annotation,
+                    window,
+                    cx,
+                )
+            })
             .on_line_click(move |position, _, _, cx| {
                 let _ = view.update(cx, |this, cx| {
                     this.set_location(position.clone(), cx);

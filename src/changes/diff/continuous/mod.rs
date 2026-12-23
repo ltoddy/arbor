@@ -15,6 +15,7 @@ use self::document::ContinuousDocument;
 use self::interaction::SelectionState;
 use self::pane::Pane;
 use self::scroll::ScrollLink;
+use crate::repository::MoveBlock;
 
 mod connector;
 pub mod document;
@@ -57,6 +58,7 @@ impl ContinuousSelection {
 
 pub struct ContinuousDiff {
     document: Arc<ContinuousDocument>,
+    moves: Arc<Vec<MoveBlock>>,
     path: SharedString,
     panes: [Pane; 2],
     rows: [usize; 2],
@@ -70,12 +72,21 @@ impl ContinuousDiff {
     pub fn new(
         document: Arc<ContinuousDocument>,
         file: &DiffFile,
+        moves: Arc<Vec<MoveBlock>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let path = file.path().clone();
         let panes = SIDES.map(|side| {
-            Pane::new(side, document.clone(), path.clone(), file.language(), window, cx)
+            Pane::new(
+                side,
+                document.clone(),
+                moves.clone(),
+                path.clone(),
+                file.language(),
+                window,
+                cx,
+            )
         });
         let rows = SIDES.map(|side| document.row_count(side));
         let active = if rows[1] == 0 { DiffSide::Original } else { DiffSide::Modified };
@@ -87,6 +98,7 @@ impl ContinuousDiff {
         });
         Self {
             document,
+            moves,
             path,
             panes,
             rows,
@@ -218,6 +230,7 @@ impl Render for ContinuousDiff {
             .child(panel(DiffSide::Original))
             .child(connector(
                 self.document.clone(),
+                self.moves.clone(),
                 self.panes[0].editor().clone(),
                 self.panes[1].editor().clone(),
             ))

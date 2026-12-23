@@ -15,7 +15,7 @@ use gpui_kit::{
 use self::continuous::document::ContinuousDocument;
 use self::continuous::{ContinuousDiff, ContinuousSelection};
 use self::overview::UnifiedOverview;
-use crate::repository::{ChangeGroup, DiffBundle, DiffPatch};
+use crate::repository::{ChangeGroup, DiffBundle, DiffPatch, MoveBlock, detect_move_blocks};
 use crate::{i18n, theme};
 
 pub mod continuous;
@@ -59,6 +59,7 @@ pub struct DiffView {
     mode: DiffMode,
     patch: Arc<String>,
     model: Option<Arc<DiffPatch>>,
+    moves: Arc<Vec<MoveBlock>>,
     overview: Option<Arc<UnifiedOverview>>,
     continuous: Option<(Entity<ContinuousDiff>, Subscription)>,
     tool_error: Option<String>,
@@ -102,6 +103,7 @@ impl DiffView {
             mode,
             patch: Arc::new(String::new()),
             model: None,
+            moves: Arc::new(Vec::new()),
             overview: None,
             continuous: None,
             tool_error: None,
@@ -169,6 +171,11 @@ impl DiffView {
             git2::Diff::from_buffer(display_patch.as_bytes()).ok()
         };
         self.overview = parsed.as_ref().and_then(UnifiedOverview::from_diff).map(Arc::new);
+        self.moves = Arc::new(
+            DiffPatch::parse(display_patch)
+                .map(|patch| detect_move_blocks(patch.source_lines()))
+                .unwrap_or_default(),
+        );
 
         let files = bundle.files().to_vec();
         let document = match files.first() {
@@ -181,8 +188,9 @@ impl DiffView {
                 .map(Arc::new),
             _ => None,
         };
+        let moves = self.moves.clone();
         self.continuous = document.zip(files.first()).map(|(document, file)| {
-            let split = cx.new(|cx| ContinuousDiff::new(document, file, window, cx));
+            let split = cx.new(|cx| ContinuousDiff::new(document, file, moves.clone(), window, cx));
             let subscription = cx.subscribe(
                 &split,
                 |this, _origin, selection: &Option<ContinuousSelection>, cx| {
@@ -226,6 +234,10 @@ impl DiffView {
 
     pub fn block_count(&self) -> usize {
         self.model.as_ref().map_or(0, |model| model.blocks().len())
+    }
+
+    pub fn move_count(&self) -> usize {
+        self.moves.len()
     }
 
     pub fn request_file_index(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
