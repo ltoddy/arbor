@@ -51,6 +51,7 @@ pub struct Preferences {
     diff_font: Option<String>,
     diff_font_size: u8,
     wrap_diff_lines: bool,
+    last_repository: Option<PathBuf>,
 }
 
 impl Default for Preferences {
@@ -85,6 +86,7 @@ impl Preferences {
             diff_font,
             diff_font_size,
             wrap_diff_lines,
+            last_repository: None,
         }
     }
 
@@ -114,6 +116,14 @@ impl Preferences {
 
     pub fn wrap_diff_lines(&self) -> bool {
         self.wrap_diff_lines
+    }
+
+    pub fn last_repository(&self) -> Option<&Path> {
+        self.last_repository.as_deref()
+    }
+
+    pub fn set_last_repository(&mut self, last_repository: Option<PathBuf>) {
+        self.last_repository = last_repository;
     }
 }
 

@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogFooter, DialogId};
 use gpui_kit::component::kbd::Kbd;
@@ -33,6 +35,7 @@ pub struct SettingsView {
     diff_size: Entity<SelectState<Vec<FontSize>>>,
     _subscriptions: [Subscription; 4],
     wrap_diff_lines: bool,
+    last_repository: Option<PathBuf>,
     saving: bool,
     message: Option<String>,
 }
@@ -60,6 +63,7 @@ impl SettingsView {
         let appearance = preferences.appearance();
         let language = preferences.language();
         let wrap_diff_lines = preferences.wrap_diff_lines();
+        let last_repository = preferences.last_repository().map(|path| path.to_path_buf());
         let interface_font = cx.new(|cx| {
             SelectState::new(SearchableVec::new(choices.clone()), Some(interface), window, cx)
                 .searchable(true)
@@ -99,6 +103,7 @@ impl SettingsView {
             diff_size,
             _subscriptions: subscriptions,
             wrap_diff_lines,
+            last_repository,
             saving: false,
             message,
         }
@@ -113,7 +118,7 @@ impl SettingsView {
     }
 
     fn preferences(&self, cx: &App) -> Preferences {
-        Preferences::new(
+        let mut preferences = Preferences::new(
             self.appearance,
             self.language,
             self.interface_font.read(cx).selected_value().cloned().flatten(),
@@ -125,7 +130,9 @@ impl SettingsView {
             self.diff_font.read(cx).selected_value().cloned().flatten(),
             self.diff_size.read(cx).selected_value().copied().unwrap_or(DEFAULT_DIFF_SIZE),
             self.wrap_diff_lines,
-        )
+        );
+        preferences.set_last_repository(self.last_repository.clone());
+        preferences
     }
 
     fn preview(&self, cx: &mut App) {

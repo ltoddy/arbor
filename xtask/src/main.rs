@@ -141,12 +141,20 @@ fn install() {
     run_command(&mut ditto, "ditto");
 
     let launcher_target = dirs.installed_bundle().join("Contents/Resources").join(BINARY_NAME);
-    let _ = fs::remove_file(dirs.launcher());
-    std::os::unix::fs::symlink(&launcher_target, dirs.launcher())
-        .expect("failed to create launcher symlink");
+    link_launcher(dirs.launcher(), &launcher_target);
+    link_launcher(dirs.cargo_binary(), &launcher_target);
 
     println!("Installed {}", dirs.installed_bundle().display());
     println!("Linked {} -> {}", dirs.launcher().display(), launcher_target.display());
+    println!("Linked {} -> {}", dirs.cargo_binary().display(), launcher_target.display());
+}
+
+fn link_launcher(link: &Path, target: &Path) {
+    let _ = fs::remove_file(link);
+    if let Some(parent) = link.parent() {
+        fs::create_dir_all(parent).expect("failed to create launcher link directory");
+    }
+    std::os::unix::fs::symlink(target, link).expect("failed to create launcher symlink");
 }
 
 fn make_executable(path: impl AsRef<Path>) {

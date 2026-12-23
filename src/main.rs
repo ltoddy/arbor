@@ -90,6 +90,10 @@ fn main() -> ExitCode {
             gpui_kit::init(cx);
             theme::install(cx);
             settings::init(cx);
+            let path = match path {
+                Some(path) => Some(path),
+                None => settings::last_repository(cx).filter(|path| check_worktree(path).is_ok()),
+            };
             let (open, refresh, preferences, sidebar, history) = if cfg!(target_os = "macos") {
                 ("cmd-o", "cmd-r", "cmd-,", "cmd-shift-b", "cmd-shift-h")
             } else {

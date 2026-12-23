@@ -1,6 +1,8 @@
 mod store;
 mod view;
 
+use std::path::PathBuf;
+
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, WindowExt as _};
 use gpui_kit::{
     App, AppContext as _, Global, ParentElement as _, SharedString, Styled as _, Window,
@@ -113,6 +115,29 @@ fn update_theme_mode(appearance: WindowAppearance, cx: &mut App) -> bool {
 pub fn wrap_diff_lines(cx: &App) -> bool {
     cx.try_global::<Settings>()
         .is_some_and(|settings| settings.active_preferences().wrap_diff_lines())
+}
+
+pub fn last_repository(cx: &App) -> Option<PathBuf> {
+    cx.try_global::<Settings>()
+        .and_then(|settings| settings.preferences.last_repository().map(|path| path.to_path_buf()))
+}
+
+pub fn remember_repository(path: PathBuf, cx: &mut App) {
+    let Some(store) = cx.try_global::<Settings>().map(|settings| settings.store.clone()) else {
+        return;
+    };
+    let preferences = {
+        let settings = cx.global_mut::<Settings>();
+        if settings.preferences.last_repository().is_some_and(|current| current == path.as_path()) {
+            return;
+        }
+        settings.preferences.set_last_repository(Some(path));
+        settings.preferences.clone()
+    };
+    cx.background_spawn(async move {
+        let _ = store.save(&preferences);
+    })
+    .detach();
 }
 
 pub fn open(window: &mut Window, cx: &mut App) {

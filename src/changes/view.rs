@@ -413,6 +413,9 @@ impl ChangesView {
     ) {
         let same_repository =
             self.repository.as_ref().is_some_and(|previous| previous.root() == repository.root());
+        if !same_repository {
+            settings::remember_repository(repository.root().to_path_buf(), cx);
+        }
         if changes.is_none_or(WatchChanges::affects_history) {
             self.history.update(cx, |history, cx| history.load(repository.root(), window, cx));
         }
