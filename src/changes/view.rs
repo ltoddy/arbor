@@ -27,7 +27,8 @@ use crate::changes::history::{HistoryEvent, HistoryView};
 use crate::changes::labels::branch_label;
 use crate::i18n;
 use crate::repository::{
-    ChangeGroup, CommitFile, FileChange, GitWorktree, RepositoryError, RepositorySnapshot, Worktree,
+    ChangeGroup, CommitFile, FileChange, GitWorktree, RepositoryError, RepositorySnapshot,
+    RepositoryWatch, WatchChanges, Worktree,
 };
 use crate::settings::{self, OpenSettings};
 
@@ -55,6 +56,7 @@ pub struct ChangesView {
     _appearance_subscription: Subscription,
     picker_task: Option<Task<()>>,
     repository_task: Option<Task<()>>,
+    watch_task: Option<Task<()>>,
     patch_task: Option<Task<()>>,
     index_task: Option<Task<()>>,
     repository_error: Option<String>,
@@ -125,6 +127,7 @@ impl ChangesView {
             }),
             picker_task: None,
             repository_task: None,
+            watch_task: None,
             patch_task: None,
             index_task: None,
             repository_error: None,
@@ -221,14 +224,55 @@ impl ChangesView {
     }
 
     fn load_repository(&mut self, path: PathBuf, window: &Window, cx: &mut Context<Self>) {
-        self.repository_error = None;
-        let read = cx.background_spawn(async move { Worktree::discover(&path)?.snapshot() });
+        self.read_repository(path, None, window, cx);
+    }
+
+    fn read_repository(
+        &mut self,
+        path: PathBuf,
+        changes: Option<WatchChanges>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let automatic = changes.is_some();
+        if !automatic {
+            self.repository_error = None;
+        }
+        let watching = self
+            .watch_task
+            .as_ref()
+            .and(self.repository.as_ref())
+            .map(|repo| repo.root().to_owned());
+        let executor = cx.background_executor().clone();
+        let read = cx.background_spawn(async move {
+            let worktree =
+                if automatic { Worktree::open(&path)? } else { Worktree::discover(&path)? };
+            let watch = if automatic || watching.as_deref() == Some(worktree.root()) {
+                None
+            } else {
+                worktree.watch(executor).ok()
+            };
+            worktree.snapshot().map(|repository| (repository, watch))
+        });
         self.repository_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = read.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.repository_task = None;
                 match result {
-                    Ok(repository) => this.install_repository(repository, window, cx),
+                    Ok((repository, watch)) => {
+                        if this
+                            .repository
+                            .as_ref()
+                            .is_none_or(|previous| previous.root() != repository.root())
+                        {
+                            this.watch_task = None;
+                        }
+                        if let Some(watch) = watch {
+                            this.watch_task = Some(Self::watch_repository(watch, window, cx));
+                        }
+                        this.install_repository(repository, changes.as_ref(), window, cx);
+                    },
+                    Err(_) if automatic => {},
                     Err(RepositoryError::NotRepository(path)) => {
                         let description = i18n::not_repository_description(&path);
                         window.open_alert_dialog(cx, move |dialog, _, _| {
@@ -251,16 +295,86 @@ impl ChangesView {
         self.notify_workspace_changed(cx);
     }
 
+    fn watch_repository(watch: RepositoryWatch, window: &Window, cx: &Context<Self>) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
+            while watch.wait_for_event().await {
+                loop {
+                    watch.wait_for_batch().await;
+                    let handled = this.update_in(cx, |this, window, cx| {
+                        if this.repository_busy(cx) {
+                            return false;
+                        }
+                        let changes = watch.take_changes();
+                        if let Some(repository) = &this.repository {
+                            this.read_repository(
+                                repository.root().to_owned(),
+                                Some(changes),
+                                window,
+                                cx,
+                            );
+                        }
+                        true
+                    });
+                    match handled {
+                        Ok(true) => break,
+                        Ok(false) => {},
+                        Err(_) => return,
+                    }
+                }
+            }
+        })
+    }
+
     fn install_repository(
         &mut self,
         repository: RepositorySnapshot,
+        changes: Option<&WatchChanges>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let same_repository =
             self.repository.as_ref().is_some_and(|previous| previous.root() == repository.root());
-        let history_root = repository.root().to_owned();
-        self.history.update(cx, |history, cx| history.load(history_root, window, cx));
+        if changes.is_none_or(WatchChanges::affects_history) {
+            let root = repository.root().to_owned();
+            self.history.update(cx, |history, cx| history.load(root, window, cx));
+        }
+        let selected = if changes.is_some() && self.repository.as_deref() == Some(&repository) {
+            self.selected.clone()
+        } else {
+            self.install_file_list(repository, same_repository, window, cx)
+        };
+        if same_repository && self.historical_diff.is_some() {
+            self.selected = selected;
+            return;
+        }
+        if same_repository && self.selected == selected {
+            if selected
+                .as_ref()
+                .is_some_and(|file| changes.is_none_or(|changes| changes.affects_diff(file)))
+            {
+                self.reload_selected_patch(cx);
+            }
+            return;
+        }
+        self.historical_diff = None;
+        self.selected = selected;
+        self.patch_task = None;
+        if self.selected.is_some() {
+            self.patch_status = PatchStatus::Loading;
+            self.reload_selected_patch(cx);
+        } else {
+            self.patch_status = PatchStatus::default();
+            self.diff.update(cx, |state, cx| state.set_files([], cx));
+        }
+    }
+
+    fn install_file_list(
+        &mut self,
+        repository: RepositorySnapshot,
+        same_repository: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<FileChange> {
         let repository = Rc::new(repository);
         self.commit_panel.update(cx, |panel, cx| {
             panel.set_repository(Rc::clone(&repository), window, cx);
@@ -271,34 +385,30 @@ impl ChangesView {
         let selected = index.and_then(|ix| delegate.file(ix)).cloned();
         self.files.update(cx, |list, cx| {
             *list.delegate_mut() = delegate;
-            list.set_selected_index(index, window, cx);
-            list.scroll_to_selected_item(window, cx);
+            if !same_repository || list.selected_index() != index {
+                list.set_selected_index(index, window, cx);
+                list.scroll_to_selected_item(window, cx);
+            }
             cx.notify();
         });
         self.repository = Some(repository);
-        if same_repository && self.historical_diff.is_some() {
-            self.selected = selected;
-            return;
-        }
-        self.historical_diff = None;
-        self.selected = None;
-        self.patch_task = None;
-        self.patch_status = PatchStatus::default();
-        if let Some(file) = selected {
-            self.select_file(file, cx);
-        } else {
-            self.diff.update(cx, |state, cx| state.set_files([], cx));
-        }
+        selected
     }
 
     fn select_file(&mut self, file: FileChange, cx: &mut Context<Self>) {
         if self.historical_diff.is_none() && self.selected.as_ref() == Some(&file) {
             return;
         }
-        let Some(repository) = &self.repository else { return };
         self.historical_diff = None;
-        self.selected = Some(file.clone());
+        self.selected = Some(file);
+        self.patch_status = PatchStatus::Loading;
+        self.reload_selected_patch(cx);
+    }
+
+    fn reload_selected_patch(&mut self, cx: &mut Context<Self>) {
+        let (Some(repository), Some(file)) = (&self.repository, &self.selected) else { return };
         let root = repository.root().to_owned();
+        let file = file.clone();
         let read = cx.background_spawn(async move { Worktree::open(&root)?.change_diff(&file) });
         self.load_patch(read, cx);
     }
@@ -307,6 +417,7 @@ impl ChangesView {
         let Some(repository) = &self.repository else { return };
         let root = repository.root().to_owned();
         self.historical_diff = Some((id, file.clone()));
+        self.patch_status = PatchStatus::Loading;
         let read =
             cx.background_spawn(
                 async move { Worktree::discover(&root)?.commit_file_diff(id, &file) },
@@ -319,10 +430,10 @@ impl ChangesView {
         read: Task<Result<Vec<DiffFile>, RepositoryError>>,
         cx: &mut Context<Self>,
     ) {
-        self.patch_status = PatchStatus::Loading;
         self.patch_task = Some(cx.spawn(async move |this, cx| {
             let result = read.await;
             let _ = this.update(cx, |this, cx| {
+                this.patch_task = None;
                 this.patch_status = match result {
                     Ok(files) if !files.is_empty() => {
                         this.diff.update(cx, |state, cx| state.set_files(files, cx));

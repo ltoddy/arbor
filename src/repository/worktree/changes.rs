@@ -6,7 +6,7 @@ use gpui_kit::component::diff::DiffFile;
 use crate::repository::error::RepositoryError;
 use crate::repository::worktree::{BranchKind, Worktree, delta_path, status_label};
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct RepositorySnapshot {
     root: PathBuf,
     branch: BranchKind,

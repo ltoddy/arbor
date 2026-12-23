@@ -6,9 +6,11 @@ use crate::repository::error::RepositoryError;
 
 mod changes;
 mod history;
+mod watch;
 
 pub use self::changes::{ChangeGroup, FileChange, RepositorySnapshot};
 pub use self::history::{CommitDetails, CommitEntry, CommitFile, History, RefEntry, WorktreeEntry};
+pub use self::watch::{RepositoryWatch, WatchChanges};
 
 pub struct Worktree {
     repository: Repository,
@@ -16,6 +18,10 @@ pub struct Worktree {
 }
 
 impl Worktree {
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn discover(path: impl AsRef<Path>) -> Result<Self, RepositoryError> {
         let path = absolute_path(path.as_ref())?;
         let repository =
