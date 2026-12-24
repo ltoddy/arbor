@@ -134,6 +134,7 @@ messages! {
     open_git_repository: ("打开一个 Git 仓库", "Open a Git repository"),
     open_repository_hint: ("选择一个仓库文件夹，以查看已暂存和未暂存的更改。", "Choose a repository folder to review staged and unstaged changes."),
     reading_changes: ("正在读取更改", "Reading changes"),
+    couldnt_read_changes: ("无法读取更改，请刷新重试", "Couldn’t read changes. Refresh to try again."),
     couldnt_show_diff: ("无法显示此差异", "Couldn’t show this diff"),
     no_textual_diff: ("没有文本差异", "No textual diff"),
     refresh_file_changed: ("如果文件已在磁盘上更改，请刷新。", "Refresh if the file changed on disk."),

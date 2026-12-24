@@ -107,7 +107,9 @@ impl ChangesView {
             })
         };
         let Some((path, previous_path, original, modified)) = selection else {
-            let (title, message) = if self.show_repository_progress() {
+            let (title, message) = if self.opening.is_some() {
+                (self.opening_changes_status(), "")
+            } else if self.show_repository_progress() {
                 (i18n::reading_repository(), "")
             } else if self.repository.is_some() {
                 (i18n::no_changes_to_review(), i18n::no_changes_hint())

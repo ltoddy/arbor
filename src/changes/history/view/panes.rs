@@ -112,7 +112,7 @@ impl HistoryView {
             .child(
                 file_list_header(
                     i18n::files(),
-                    count.to_string(),
+                    Some(count.to_string()),
                     (count > 0).then(|| ("commit-line-totals", details.line_totals())),
                     cx,
                 )

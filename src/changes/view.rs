@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use git2::{Delta, Oid};
@@ -30,8 +30,8 @@ use crate::changes::history::{HistoryEvent, HistoryView};
 use crate::changes::labels::branch_label;
 use crate::i18n;
 use crate::repository::{
-    ChangeGroup, CommitFile, DiffAction, DiffBundle, FileChange, GitWorktree, RepositoryError,
-    RepositorySnapshot, RepositoryWatch, WatchChanges, Worktree,
+    BranchKind, ChangeGroup, CommitFile, DiffAction, DiffBundle, FileChange, GitWorktree,
+    RepositoryError, RepositorySnapshot, RepositoryWatch, WatchChanges, Worktree,
 };
 use crate::settings::{self, OpenSettings};
 use crate::theme::{self, PANEL_HALF_GAP};
@@ -46,6 +46,7 @@ type PatchReadResult = Result<DiffBundle, RepositoryError>;
 
 pub struct ChangesView {
     repository: Option<Rc<RepositorySnapshot>>,
+    opening: Option<OpeningRepository>,
     selected: Option<FileChange>,
     historical_diff: Option<(Oid, CommitFile)>,
     history: Entity<HistoryView>,
@@ -75,6 +76,17 @@ pub struct ChangesView {
     repository_error: Option<String>,
     patch_status: PatchStatus,
     advance_after_index: Option<FileChange>,
+}
+
+struct OpeningRepository {
+    root: PathBuf,
+    branch: BranchKind,
+}
+
+impl OpeningRepository {
+    fn new(worktree: &Worktree) -> Result<Self, RepositoryError> {
+        Ok(Self { root: worktree.root().to_owned(), branch: worktree.branch()? })
+    }
 }
 
 struct RepositoryRead {
@@ -162,6 +174,7 @@ impl ChangesView {
             });
         let mut view = Self {
             repository: None,
+            opening: None,
             selected: None,
             historical_diff: None,
             history,
@@ -214,6 +227,14 @@ impl ChangesView {
 
     fn show_repository_progress(&self) -> bool {
         self.repository_read.as_ref().is_some_and(|read| !read.automatic)
+    }
+
+    fn opening_changes_status(&self) -> &'static str {
+        if self.show_repository_progress() {
+            i18n::reading_changes()
+        } else {
+            i18n::couldnt_read_changes()
+        }
     }
 
     fn notify_workspace_changed(&self, cx: &mut Context<Self>) {
@@ -293,11 +314,23 @@ impl ChangesView {
         self.notify_workspace_changed(cx);
     }
 
+    fn repository_identity(&self) -> Option<(&Path, &BranchKind)> {
+        if let Some(opening) = &self.opening {
+            Some((&opening.root, &opening.branch))
+        } else {
+            self.repository.as_ref().map(|repository| (repository.root(), repository.branch()))
+        }
+    }
+
+    fn repository_root(&self) -> Option<&Path> {
+        self.repository_identity().map(|(root, _)| root)
+    }
+
     pub fn refresh(&mut self, window: &Window, cx: &mut Context<Self>) {
         if !self.repository_busy(cx)
-            && let Some(repository) = &self.repository
+            && let Some(root) = self.repository_root()
         {
-            self.load_repository(repository.root().to_owned(), window, cx);
+            self.load_repository(root.to_owned(), window, cx);
         }
     }
 
@@ -328,30 +361,41 @@ impl ChangesView {
                 .map(|repo| repo.root().to_owned())
         };
         let start_watch = self.watch_enabled && !automatic;
-        let executor = cx.background_executor().clone();
-        let read = cx.background_spawn(async move {
+        let discover = cx.background_spawn(async move {
             let worktree =
                 if automatic { Worktree::open(&path)? } else { Worktree::discover(&path)? };
-            let watch = if start_watch && watching.as_deref() != Some(worktree.root()) {
-                worktree.watch(executor).ok()
-            } else {
-                None
-            };
-            worktree.into_snapshot().map(|repository| (repository, watch))
+            let opening = if automatic { None } else { Some(OpeningRepository::new(&worktree)?) };
+            Ok::<_, RepositoryError>((worktree, opening))
         });
+        let executor = cx.background_executor().clone();
         let task = cx.spawn_in(window, async move |this, cx| {
-            let result = read.await;
+            let result = match discover.await {
+                Ok((worktree, opening)) => {
+                    if let Some(opening) = opening
+                        && this
+                            .update_in(cx, |this, window, cx| {
+                                this.begin_open_repository(opening, window, cx);
+                            })
+                            .is_err()
+                    {
+                        return;
+                    }
+                    cx.background_spawn(async move {
+                        let watch = if start_watch && watching.as_deref() != Some(worktree.root()) {
+                            worktree.watch(executor).ok()
+                        } else {
+                            None
+                        };
+                        worktree.into_snapshot().map(|repository| (repository, watch))
+                    })
+                    .await
+                },
+                Err(error) => Err(error),
+            };
             let _ = this.update_in(cx, |this, window, cx| {
                 this.repository_read = None;
                 match result {
                     Ok((repository, watch)) => {
-                        if this
-                            .repository
-                            .as_ref()
-                            .is_none_or(|previous| previous.root() != repository.root())
-                        {
-                            this.watch_task = None;
-                        }
                         if let Some(watch) = watch {
                             this.watch_task = Some(Self::watch_repository(watch, window, cx));
                         }
@@ -368,6 +412,36 @@ impl ChangesView {
         });
         self.repository_read = Some(RepositoryRead::new(task, automatic));
         self.notify_workspace_changed(cx);
+    }
+
+    fn begin_open_repository(
+        &mut self,
+        opening: OpeningRepository,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.repository.as_ref().is_some_and(|repository| repository.root() == opening.root) {
+            return;
+        }
+        if self.repository_root() != Some(opening.root.as_path()) {
+            self.watch_task = None;
+            self.patch_task = None;
+            self.patch_status = PatchStatus::default();
+            self.historical_diff = None;
+            self.selected = None;
+            self.advance_after_index = None;
+            self.repository = None;
+            self.files.update(cx, |list, cx| {
+                *list.delegate_mut() = FileList::default();
+                list.set_selected_index(None, window, cx);
+                cx.notify();
+            });
+            self.commit_panel.update(cx, |panel, cx| panel.clear_repository(window, cx));
+            self.diff.update(cx, |state, cx| state.set_files([], cx));
+        }
+        self.history.update(cx, |history, cx| history.load(&opening.root, window, cx));
+        self.opening = Some(opening);
+        cx.notify();
     }
 
     fn show_repository_error(
@@ -435,7 +509,8 @@ impl ChangesView {
         if !same_repository {
             settings::remember_repository(repository.root().to_path_buf(), cx);
         }
-        if changes.is_none_or(WatchChanges::affects_history) {
+        let opened_early = self.opening.take().is_some();
+        if !opened_early && changes.is_none_or(WatchChanges::affects_history) {
             self.history.update(cx, |history, cx| history.load(repository.root(), window, cx));
         }
         let (selection_changed, same_file) =
@@ -448,7 +523,7 @@ impl ChangesView {
                 self.selected = selected;
                 (changed, same_file)
             };
-        if same_repository && self.historical_diff.is_some() {
+        if (same_repository || opened_early) && self.historical_diff.is_some() {
             return;
         }
         self.historical_diff = None;
@@ -530,8 +605,7 @@ impl ChangesView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(repository) = &self.repository else { return };
-        let root = repository.root().to_owned();
+        let Some(root) = self.repository_root().map(Path::to_owned) else { return };
         self.advance_after_index = None;
         self.historical_diff = Some((id, file.clone()));
         self.patch_status = PatchStatus::loading();
@@ -599,7 +673,7 @@ impl ChangesView {
                 }
                 let target = self.diff_target();
                 if let (Some(root), Some(target)) =
-                    (self.repository.as_ref().map(|r| r.root().to_path_buf()), target)
+                    (self.repository_root().map(Path::to_owned), target)
                 {
                     self.diff_view.update(cx, |view, cx| {
                         view.load(root, bundle, target, preserve_viewport, window, cx);
@@ -675,7 +749,7 @@ impl ChangesView {
             .child(
                 file_list_header(
                     i18n::commit(),
-                    i18n::changes_count(count),
+                    self.opening.is_none().then(|| i18n::changes_count(count)),
                     repository
                         .filter(|_| count > 0)
                         .map(|repo| ("changes-line-totals", repo.line_totals())),
@@ -687,7 +761,9 @@ impl ChangesView {
             );
         let files = div().size_full().min_h_0();
         let files = if count == 0 {
-            let message = if self.repository.is_some() {
+            let message = if self.opening.is_some() {
+                self.opening_changes_status()
+            } else if self.repository.is_some() {
                 i18n::no_changed_files()
             } else {
                 i18n::no_repository_open()
@@ -728,10 +804,9 @@ impl ChangesView {
                 .disabled(busy)
                 .on_click(cx.listener(|this, _, window, cx| this.choose_repository(window, cx))),
         );
-        if let Some(repository) = &self.repository {
-            let path = SharedString::from(repository.root().display().to_string());
-            let name = repository
-                .root()
+        if let Some((root, branch)) = self.repository_identity() {
+            let path = SharedString::from(root.display().to_string());
+            let name = root
                 .file_name()
                 .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned().into());
             bar = bar.child(
@@ -747,7 +822,7 @@ impl ChangesView {
                             .truncate()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child(branch_label(repository.branch())),
+                            .child(branch_label(branch)),
                     ),
             );
         }
@@ -756,7 +831,7 @@ impl ChangesView {
             .child(
                 theme::toolbar_button("refresh-changes", cx)
                     .label(i18n::refresh())
-                    .disabled(busy || self.repository.is_none())
+                    .disabled(busy || self.repository_root().is_none())
                     .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx))),
             )
             .child(

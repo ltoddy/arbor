@@ -28,6 +28,13 @@ impl Worktree {
         &self.root
     }
 
+    pub fn branch(&self) -> Result<BranchKind, RepositoryError> {
+        self.repository
+            .find_reference("HEAD")
+            .map(|head| BranchKind::from_head(&head))
+            .map_err(|source| RepositoryError::git("read HEAD", &self.root, source))
+    }
+
     pub fn discover(path: impl AsRef<Path>) -> Result<Self, RepositoryError> {
         let mut path = absolute_path(path)?;
         let repository =

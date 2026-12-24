@@ -61,6 +61,13 @@ impl CommitPanel {
         cx.notify();
     }
 
+    pub fn clear_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.repository.take().is_some() {
+            self.reset(window, cx);
+            cx.notify();
+        }
+    }
+
     pub fn set_blocked(&mut self, blocked: bool, cx: &mut Context<Self>) {
         if self.blocked != blocked {
             self.blocked = blocked;

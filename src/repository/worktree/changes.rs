@@ -116,7 +116,7 @@ impl DiffBundle {
 }
 
 impl FileChange {
-    fn from_delta(group: ChangeGroup, delta: &DiffDelta<'_>, stats: &LineStatsMap) -> Option<Self> {
+    fn from_delta(group: ChangeGroup, delta: &DiffDelta<'_>) -> Option<Self> {
         let status = delta.status();
         if matches!(status, Delta::Unmodified | Delta::Ignored) {
             return None;
@@ -126,7 +126,7 @@ impl FileChange {
             _ => None,
         };
         let path = delta_path(delta)?;
-        let stats = stats.get(path).copied().unwrap_or_default();
+        let stats = LineStats::default();
         let is_gitlink = [delta.old_file(), delta.new_file()]
             .into_iter()
             .any(|file| file.mode() == FileMode::Commit);
@@ -181,7 +181,6 @@ impl Worktree {
 
         let statuses = change_statuses(&self.repository)
             .map_err(|source| RepositoryError::git("read status", &self.root, source))?;
-        let (staged_stats, unstaged_stats) = self.snapshot_line_stats()?;
         let mut changes = Vec::with_capacity(statuses.len());
         for entry in statuses.iter() {
             let staged = entry.head_to_index();
@@ -192,27 +191,41 @@ impl Worktree {
                         .into_iter()
                         .chain(staged)
                         .find(|delta| delta.status() == Delta::Conflicted)
-                        .and_then(|delta| {
-                            FileChange::from_delta(ChangeGroup::Unstaged, &delta, &unstaged_stats)
-                        }),
+                        .and_then(|delta| FileChange::from_delta(ChangeGroup::Unstaged, &delta)),
                 );
                 continue;
             }
-            changes.extend(staged.and_then(|delta| {
-                FileChange::from_delta(ChangeGroup::Staged, &delta, &staged_stats)
-            }));
-            changes.extend(unstaged.and_then(|delta| {
-                FileChange::from_delta(ChangeGroup::Unstaged, &delta, &unstaged_stats)
-            }));
+            changes.extend(
+                staged.and_then(|delta| FileChange::from_delta(ChangeGroup::Staged, &delta)),
+            );
+            changes.extend(
+                unstaged.and_then(|delta| FileChange::from_delta(ChangeGroup::Unstaged, &delta)),
+            );
         }
         changes.sort_unstable_by(|a, b| {
             a.group().cmp(&b.group()).then_with(|| a.path().cmp(b.path()))
         });
+        let staged_count = changes.partition_point(|file| file.group() == ChangeGroup::Staged);
+        let (staged, unstaged) = changes.split_at_mut(staged_count);
+        if !staged.is_empty() {
+            Self::apply_line_stats(staged, &self.staged_line_stats()?);
+        }
+        if !unstaged.is_empty() {
+            Self::apply_line_stats(unstaged, &self.unstaged_line_stats()?);
+        }
         let has_commit = head.resolve().is_ok();
         Ok(RepositorySnapshot::new(self.root, branch, has_commit, changes))
     }
 
-    fn snapshot_line_stats(&self) -> Result<(LineStatsMap, LineStatsMap), RepositoryError> {
+    fn apply_line_stats(files: &mut [FileChange], stats: &LineStatsMap) {
+        for file in files {
+            if let Some(lines) = stats.get(file.path()) {
+                file.stats = *lines;
+            }
+        }
+    }
+
+    fn staged_line_stats(&self) -> Result<LineStatsMap, RepositoryError> {
         let head_tree = self.repository.head().ok().and_then(|head| head.peel_to_tree().ok());
         let mut staged_options = DiffOptions::new();
         staged_options.include_typechange(true);
@@ -225,8 +238,10 @@ impl Worktree {
         staged_diff
             .find_similar(Some(&mut rename_options))
             .map_err(|source| RepositoryError::git("detect staged renames", &self.root, source))?;
-        let staged = collect_diff_stats(&staged_diff);
+        Ok(collect_diff_stats(&staged_diff))
+    }
 
+    fn unstaged_line_stats(&self) -> Result<LineStatsMap, RepositoryError> {
         let mut unstaged_options = DiffOptions::new();
         unstaged_options
             .include_typechange(true)
@@ -242,8 +257,7 @@ impl Worktree {
         unstaged_diff.find_similar(Some(&mut rename_options)).map_err(|source| {
             RepositoryError::git("detect unstaged renames", &self.root, source)
         })?;
-        let unstaged = collect_diff_stats(&unstaged_diff);
-        Ok((staged, unstaged))
+        Ok(collect_diff_stats(&unstaged_diff))
     }
 
     pub fn change_diff_bundle(&self, change: &FileChange) -> Result<DiffBundle, RepositoryError> {

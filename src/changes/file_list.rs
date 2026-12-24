@@ -294,7 +294,7 @@ fn commit_file_label(path: impl AsRef<str>, file: &CommitFile) -> SharedString {
 
 pub fn file_list_header(
     title: &'static str,
-    count: String,
+    count: Option<String>,
     totals: Option<(&'static str, LineStats)>,
     cx: &App,
 ) -> Div {
@@ -310,7 +310,7 @@ pub fn file_list_header(
                 .truncate()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(count),
+                .children(count),
         )
         .children(totals.map(|(id, stats)| total_line_stats(id, stats, cx)))
 }
