@@ -171,6 +171,77 @@ async fn one_sided_diffs_do_not_change_the_display_preference(cx: &mut TestAppCo
     .expect("verify the display preference survives file navigation");
 }
 
+#[gpui_kit::test]
+async fn diff_toolbar_stages_and_unstages_a_move_without_line_changes(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("create temporary worktree");
+    let root = directory.path().canonicalize().expect("resolve fixture worktree");
+    let repo = Repository::init(&root).expect("initialize worktree");
+    let original = Path::new("A/file.txt");
+    let moved = Path::new("B/file.txt");
+    let contents = "unchanged\n";
+    fs::create_dir(root.join("A")).expect("create source directory");
+    fs::create_dir(root.join("B")).expect("create destination directory");
+    fs::write(root.join(original), contents).expect("write tracked file");
+    let mut index = repo.index().expect("open index");
+    index.add_path(original).expect("stage tracked file");
+    index.write().expect("write index");
+    let tree = repo.find_tree(index.write_tree().expect("write tree")).expect("read tree");
+    let author = Signature::now("Arbor Test", "arbor@example.invalid").expect("create signature");
+    repo.commit(Some("HEAD"), &author, &author, "Initial version", &tree, &[])
+        .expect("commit fixture");
+    fs::rename(root.join(original), root.join(moved)).expect("move file without changing it");
+
+    let (handle, view) = open_changes_from_snapshot(&root, cx).await;
+    for (group, label) in [
+        (ChangeGroup::Unstaged, crate::i18n::stage_file()),
+        (ChangeGroup::Staged, crate::i18n::unstage_file()),
+    ] {
+        cx.wait_for(handle, Duration::from_secs(2), |_, cx| {
+            let view = view.read(cx);
+            view.patch_task.is_none()
+                && !view.file_commands_busy(cx)
+                && view.selected.as_ref().is_some_and(|file| file.group() == group)
+        })
+        .await;
+        cx.update_window(handle, |_, window, cx| {
+            let view = view.read(cx);
+            let file = view.selected.as_ref().expect("select the moved file");
+            assert_eq!(file.path(), moved);
+            assert_eq!(file.previous_path(), Some(original));
+            assert!(
+                view.diff
+                    .read(cx)
+                    .files()
+                    .iter()
+                    .all(|file| file.additions() + file.deletions() == 0),
+                "moving an unchanged file must not produce line differences"
+            );
+            window.render_frame(cx);
+            let button = window.find("diff-file-index");
+            assert!(button.visible(), "show the file action for a path-only change");
+            assert!(!button.disabled().unwrap_or(false), "allow staging without line changes");
+            assert_eq!(button.label(), Some(label));
+            window.click("diff-file-index", cx);
+        })
+        .expect("apply the file action from the Diff toolbar");
+        let expected_group = match group {
+            ChangeGroup::Unstaged => ChangeGroup::Staged,
+            ChangeGroup::Staged => ChangeGroup::Unstaged,
+        };
+        cx.wait_for(handle, Duration::from_secs(2), |_, cx| {
+            let view = view.read(cx);
+            !view.file_commands_busy(cx)
+                && view.selected.as_ref().is_some_and(|file| file.group() == expected_group)
+        })
+        .await;
+        index.read(true).expect("refresh the index");
+        assert_eq!(index.get_path(original, 0).is_some(), expected_group == ChangeGroup::Unstaged);
+        assert_eq!(index.get_path(moved, 0).is_some(), expected_group == ChangeGroup::Staged);
+        assert!(!root.join(original).exists(), "the move must remain in the worktree");
+        assert_eq!(fs::read_to_string(root.join(moved)).expect("read moved file"), contents);
+    }
+}
+
 #[test]
 fn split_diff_paints_block_arrows_with_the_default_assets() {
     use std::sync::Arc;

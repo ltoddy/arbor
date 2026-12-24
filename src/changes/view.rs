@@ -24,7 +24,7 @@ use crate::changes::actions::{
     OpenRepository, RefreshChanges, ToggleChangesSidebar, ToggleHistoryPanel,
 };
 use crate::changes::commit_panel::{CommitPanel, CommitPanelEvent};
-use crate::changes::diff::{DiffTarget, DiffView, DiffViewEvent};
+use crate::changes::diff::{DiffChangeApplied, DiffTarget, DiffView};
 use crate::changes::file_list::FileList;
 use crate::changes::history::{HistoryEvent, HistoryView};
 use crate::changes::labels::branch_label;
@@ -96,43 +96,30 @@ impl ChangesView {
             DiffState::new([], cx).with_mode(preferred_diff_mode).with_context_lines(None)
         });
         let diff_view = cx.new(|cx| DiffView::new(diff.clone(), window, cx));
-        let diff_subscription =
-            cx.subscribe_in(&diff_view, window, |this, _, event, window, cx| match event {
-                DiffViewEvent::Changed { root, path, group, action } => {
-                    if let Some(repository) = &this.repository
-                        && repository.root() == root.as_path()
+        let diff_subscription = cx.subscribe_in(
+            &diff_view,
+            window,
+            |this, _, event: &DiffChangeApplied, window, cx| {
+                if let Some(repository) = &this.repository
+                    && repository.root() == event.root()
+                {
+                    if event.action() == DiffAction::Stage
+                        && event.group() == ChangeGroup::Unstaged
+                        && this.historical_diff.is_none()
+                        && let Some(file) = &this.selected
+                        && file.path() == event.path()
+                        && file.group() == event.group()
                     {
-                        if *action == DiffAction::Stage
-                            && *group == ChangeGroup::Unstaged
-                            && this.historical_diff.is_none()
-                            && let Some(file) = &this.selected
-                            && file.path() == path.as_path()
-                            && file.group() == *group
-                        {
-                            this.advance_after_index = Some(file.clone());
-                        }
-                        if this.repository_read.as_ref().is_some_and(|read| read.automatic) {
-                            this.load_repository(root.clone(), window, cx);
-                        } else {
-                            this.refresh(window, cx);
-                        }
+                        this.advance_after_index = Some(file.clone());
                     }
-                },
-                DiffViewEvent::FileIndexRequested { path, group, .. } => {
-                    let file = this
-                        .repository
-                        .as_ref()
-                        .and_then(|repository| {
-                            repository.changes().iter().find(|change| {
-                                change.path() == path.as_path() && change.group() == *group
-                            })
-                        })
-                        .cloned();
-                    if let Some(file) = file {
-                        this.set_included(&file, window, cx, true);
+                    if this.repository_read.as_ref().is_some_and(|read| read.automatic) {
+                        this.load_repository(event.root(), window, cx);
+                    } else {
+                        this.refresh(window, cx);
                     }
-                },
-            });
+                }
+            },
+        );
         let diff_observe = cx.observe(&diff_view, |_, _, cx| cx.notify());
         let history = cx.new(|cx| HistoryView::new(window, cx));
         let history_subscription =

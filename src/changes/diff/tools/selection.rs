@@ -8,7 +8,7 @@ use gpui_kit::{AppContext as _, Context, Styled as _, Window};
 use crate::changes::diff::tools::{
     ToolError, ToolScope, ToolSnapshot, action_label, endpoint, index_action, preferred_line,
 };
-use crate::changes::diff::{DiffView, DiffViewEvent};
+use crate::changes::diff::{DiffChangeApplied, DiffView};
 use crate::repository::{
     ChangeBlock, ChangeGroup, DiffAction, DiffPatch, DiffRequest, LineSelection, PatchScope,
 };
@@ -258,7 +258,7 @@ impl DiffView {
                 this.write_task = None;
                 match result {
                     Ok(()) => {
-                        cx.emit(DiffViewEvent::changed(root, target.path, group, action));
+                        cx.emit(DiffChangeApplied::new(root, target.path, group, action));
                         cx.notify();
                     },
                     Err(error) => {

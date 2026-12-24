@@ -198,7 +198,6 @@ impl ChangesView {
         let view = self.diff_view.read(cx);
         let block_count = view.block_count();
         let split_available = view.split_available();
-        let read_only = view.read_only();
         let differences =
             state.files().iter().map(|file| file.additions() + file.deletions()).sum::<usize>();
         let navigable = self.patch_status.is_ready() && differences > 0;
@@ -212,17 +211,22 @@ impl ChangesView {
                 .disabled(file_commands_busy || self.patch_status.is_loading())
                 .on_click(cx.listener(|this, _, window, cx| this.confirm_discard(window, cx)))
         });
-        let file_index_button = (!read_only).then(|| {
-            let stage =
-                self.selected.as_ref().is_some_and(|file| file.group() == ChangeGroup::Unstaged);
-            let label = if stage { i18n::stage_file() } else { i18n::unstage_file() };
-            theme::toolbar_button("diff-file-index", cx)
-                .label(label)
-                .disabled(!navigable || file_commands_busy)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.diff_view.update(cx, |view, cx| view.request_file_index(window, cx));
-                }))
-        });
+        let file_index_button =
+            self.selected.as_ref().filter(|_| self.historical_diff.is_none()).map(|file| {
+                let label = match file.group() {
+                    ChangeGroup::Unstaged => i18n::stage_file(),
+                    ChangeGroup::Staged => i18n::unstage_file(),
+                };
+                let file = file.clone();
+                theme::toolbar_button("diff-file-index", cx)
+                    .label(label)
+                    .disabled(file_commands_busy || !file.is_includable())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.historical_diff.is_none() && this.selected.as_ref() == Some(&file) {
+                            this.set_included(&file, window, cx, true);
+                        }
+                    }))
+            });
         let controls = if self.missing_diff_side().is_some() {
             div()
                 .flex_shrink_0()

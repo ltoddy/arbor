@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::component::diff::{
@@ -35,18 +35,37 @@ impl DiffTarget {
 }
 
 #[derive(Clone, Debug)]
-pub enum DiffViewEvent {
-    Changed { root: PathBuf, path: PathBuf, group: ChangeGroup, action: DiffAction },
-    FileIndexRequested { path: PathBuf, group: ChangeGroup },
+pub struct DiffChangeApplied {
+    root: PathBuf,
+    path: PathBuf,
+    group: ChangeGroup,
+    action: DiffAction,
 }
 
-impl DiffViewEvent {
-    pub fn changed(root: PathBuf, path: PathBuf, group: ChangeGroup, action: DiffAction) -> Self {
-        Self::Changed { root, path, group, action }
+impl DiffChangeApplied {
+    fn new(
+        root: impl Into<PathBuf>,
+        path: impl Into<PathBuf>,
+        group: ChangeGroup,
+        action: DiffAction,
+    ) -> Self {
+        Self { root: root.into(), path: path.into(), group, action }
     }
 
-    pub fn file_index_requested(path: PathBuf, group: ChangeGroup) -> Self {
-        Self::FileIndexRequested { path, group }
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn group(&self) -> ChangeGroup {
+        self.group
+    }
+
+    pub fn action(&self) -> DiffAction {
+        self.action
     }
 }
 
@@ -78,7 +97,7 @@ pub struct DiffView {
     writes_blocked: bool,
 }
 
-impl EventEmitter<DiffViewEvent> for DiffView {}
+impl EventEmitter<DiffChangeApplied> for DiffView {}
 
 impl DiffView {
     pub fn new(state: Entity<DiffState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -234,16 +253,6 @@ impl DiffView {
 
     pub fn block_count(&self) -> usize {
         self.model.as_ref().map_or(0, |model| model.blocks().len())
-    }
-
-    pub fn request_file_index(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.target.as_ref() else {
-            return;
-        };
-        let Some(group) = target.group else {
-            return;
-        };
-        cx.emit(DiffViewEvent::file_index_requested(target.path.clone(), group));
     }
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
