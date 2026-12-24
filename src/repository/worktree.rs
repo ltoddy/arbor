@@ -10,11 +10,13 @@ use thiserror::Error;
 
 mod diff_bundle;
 mod history;
+mod image_diff;
 mod snapshot;
 mod watcher;
 
-pub use self::diff_bundle::{DISPLAY_CONTEXT_LINES, DiffBundle};
+pub use self::diff_bundle::{DISPLAY_CONTEXT_LINES, DiffBundle, FileDiff};
 pub use self::history::{CommitDetails, CommitEntry, CommitFile, History, RefEntry, WorktreeEntry};
+pub use self::image_diff::{ImageDiff, ImageSide};
 pub use self::snapshot::{ChangeGroup, FileChange, RepositorySnapshot};
 pub use self::watcher::{RepositoryWatch, WatchChanges};
 

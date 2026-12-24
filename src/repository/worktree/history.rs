@@ -7,8 +7,8 @@ use git2::{
 use crate::repository::DISPLAY_CONTEXT_LINES;
 use crate::repository::worktree::diff_bundle::PatchSource;
 use crate::repository::worktree::{
-    BranchKind, DiffBundle, LineStats, PATCH_CONTEXT_LINES, RepositoryError, Worktree, delta_path,
-    patch_line_stats, status_label,
+    BranchKind, DiffBundle, FileDiff, LineStats, PATCH_CONTEXT_LINES, RepositoryError, Worktree,
+    delta_path, patch_line_stats, status_label,
 };
 
 const HISTORY_LIMIT: usize = 500;
@@ -240,20 +240,16 @@ impl Worktree {
         Ok(CommitDetails::from_commit(&commit, files))
     }
 
-    pub fn commit_file_diff_bundle(
+    pub fn commit_file_diff(
         &self,
         id: Oid,
         entry: &CommitFile,
-    ) -> Result<DiffBundle, RepositoryError> {
+    ) -> Result<FileDiff, RepositoryError> {
         let error_path = || self.root.join(entry.path());
         let commit = self.find_commit(id)?;
         let operation_diff = self
             .commit_diff(&commit, Some(entry), PATCH_CONTEXT_LINES)
             .map_err(|source| RepositoryError::git("read commit diff", error_path(), source))?;
-        let display_diff =
-            self.commit_diff(&commit, Some(entry), DISPLAY_CONTEXT_LINES).map_err(|source| {
-                RepositoryError::git("read full commit diff", error_path(), source)
-            })?;
         let index = operation_diff.deltas().position(|delta| {
             delta.status() == entry.status
                 && delta_path(&delta) == Some(entry.path())
@@ -261,6 +257,15 @@ impl Worktree {
                     .previous_path()
                     .is_none_or(|previous| delta.old_file().path() == Some(previous))
         });
+        if let Some(delta) = index.and_then(|index| operation_diff.get_delta(index))
+            && let Some(images) = self.image_diff(&delta, None)
+        {
+            return Ok(images.into());
+        }
+        let display_diff =
+            self.commit_diff(&commit, Some(entry), DISPLAY_CONTEXT_LINES).map_err(|source| {
+                RepositoryError::git("read full commit diff", error_path(), source)
+            })?;
         DiffBundle::collect(
             &operation_diff,
             &display_diff,
@@ -268,6 +273,7 @@ impl Worktree {
             PatchSource::commit(entry.path(), entry.previous_path()),
             error_path,
         )
+        .map(FileDiff::from)
     }
 
     fn find_commit(&self, id: Oid) -> Result<Commit<'_>, RepositoryError> {

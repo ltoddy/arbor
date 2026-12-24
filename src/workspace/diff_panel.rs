@@ -12,11 +12,11 @@ use gpui_kit::component::{
     WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div,
+    App, Context, Div, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img,
 };
 
-use crate::repository::{ChangeGroup, FileChange};
+use crate::repository::{ChangeGroup, FileChange, ImageDiff, ImageSide};
 use crate::workspace::labels::diff_path;
 use crate::workspace::{FileCommand, WorkspaceView};
 use crate::{i18n, theme};
@@ -30,6 +30,7 @@ pub enum PatchStatus {
         fingerprint: Option<u64>,
         needs_layout_frame: bool,
     },
+    Images(ImageDiff),
     Unavailable,
     Error(SharedString),
 }
@@ -52,6 +53,10 @@ impl PatchStatus {
             Self::Ready { needs_layout_frame, .. } => mem::take(needs_layout_frame),
             _ => false,
         }
+    }
+
+    pub fn images(images: ImageDiff) -> Self {
+        Self::Images(images)
     }
 
     pub fn unavailable() -> Self {
@@ -121,8 +126,16 @@ impl WorkspaceView {
                 let _ = view.update(cx, |_, cx| cx.notify());
             });
         }
+        let versions = if let PatchStatus::Images(images) = &self.patch_status {
+            image_diff_versions(images, original.into(), modified.clone(), cx)
+        } else {
+            self.versions(original, modified.clone(), cx)
+        };
         let body = match &self.patch_status {
             PatchStatus::Ready { .. } => self.diff_view.clone().into_any_element(),
+            PatchStatus::Images(images) => {
+                render_images(images, original, modified, cx).into_any_element()
+            },
             PatchStatus::Loading => {
                 message_panel(i18n::reading_changes(), "", cx).into_any_element()
             },
@@ -137,7 +150,7 @@ impl WorkspaceView {
         let status_bar = self.diff_status_bar(path, previous_path, cx);
         panel
             .child(self.diff_toolbar(cx))
-            .child(self.versions(original, modified, cx))
+            .child(versions)
             .child(div().flex_1().min_w_0().min_h_0().child(body))
             .child(status_bar)
     }
@@ -156,7 +169,11 @@ impl WorkspaceView {
             .tooltip(i18n::copy_file_path())
             .value(path.display().to_string());
         let source = if self.historical_diff.is_some() { i18n::commit() } else { i18n::changes() };
-        let selection = self.diff_view.read(cx).selection_status_text();
+        let selection = self
+            .patch_status
+            .is_ready()
+            .then(|| self.diff_view.read(cx).selection_status_text())
+            .flatten();
         h_flex()
             .flex_shrink_0()
             .min_w_0()
@@ -201,7 +218,9 @@ impl WorkspaceView {
         let split_available = view.split_available();
         let differences = view.changed_lines(cx);
         let navigable = self.patch_status.is_ready() && differences > 0;
-        let block_selector = self.diff_view.update(cx, |view, cx| view.block_selector(cx));
+        let showing_images = matches!(self.patch_status, PatchStatus::Images(_));
+        let block_selector = (!showing_images)
+            .then(|| self.diff_view.update(cx, |view, cx| view.block_selector(cx)));
         let file_commands_busy = self.file_commands_busy(cx);
         let discard = self.discardable_file().map(|_| {
             theme::toolbar_button("discard-file", cx)
@@ -227,7 +246,14 @@ impl WorkspaceView {
                         }
                     }))
             });
-        let controls = if self.missing_diff_side().is_some() {
+        let controls = if showing_images {
+            div()
+                .flex_shrink_0()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(i18n::image_preview_label())
+                .into_any_element()
+        } else if self.missing_diff_side().is_some() {
             div()
                 .flex_shrink_0()
                 .px_3()
@@ -278,15 +304,14 @@ impl WorkspaceView {
             .border_1()
             .border_color(cx.theme().border)
             .bg(theme::diff_toolbar_surface(cx))
-            .child(block_button(
-                "previous-change",
-                IconName::ChevronUp,
-                i18n::previous_block(),
-                true,
-            ))
-            .child(block_button("next-change", IconName::ChevronDown, i18n::next_block(), false))
-            .child(block_selector)
-            .child(
+            .children((!showing_images).then(|| {
+                block_button("previous-change", IconName::ChevronUp, i18n::previous_block(), true)
+            }))
+            .children((!showing_images).then(|| {
+                block_button("next-change", IconName::ChevronDown, i18n::next_block(), false)
+            }))
+            .children(block_selector)
+            .children((!showing_images).then(|| {
                 theme::toolbar_button("search-diff", cx)
                     .icon(IconName::Search)
                     .accessibility_label(i18n::search_diff())
@@ -294,8 +319,8 @@ impl WorkspaceView {
                     .disabled(!navigable)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.diff_view.update(cx, |view, cx| view.show_search(window, cx));
-                    })),
-            )
+                    }))
+            }))
             .children(file_position.map(|(position, total)| {
                 let following = position + 1;
                 let file_button = |id, icon, label, destination: Option<usize>| {
@@ -367,6 +392,8 @@ impl WorkspaceView {
         );
         let file = file.clone();
         let fingerprint = self.patch_status.fingerprint();
+        let image_revision =
+            matches!(self.patch_status, PatchStatus::Images(_)).then_some(self.patch_revision);
         let owner = cx.weak_entity();
         window.open_alert_dialog(cx, move |dialog, _, cx| {
             let owner = owner.clone();
@@ -385,6 +412,9 @@ impl WorkspaceView {
                         if this.file_commands_busy(cx)
                             || this.patch_status.is_loading()
                             || this.patch_status.fingerprint() != fingerprint
+                            || image_revision.is_some_and(|revision| {
+                                this.patch_revision != revision || this.patch_task.is_some()
+                            })
                             || this.discardable_file() != Some(&file)
                             || this.repository.as_ref().is_none_or(|repo| repo.root() != root)
                         {
@@ -422,6 +452,96 @@ impl WorkspaceView {
             },
             _ => row.child(version().child(format!("{original} → {modified}"))),
         }
+    }
+}
+
+fn image_diff_versions(
+    images: &ImageDiff,
+    original: SharedString,
+    modified: SharedString,
+    cx: &App,
+) -> Div {
+    let version = |title| div().px_1p5().py_1().truncate().child(title);
+    image_columns(images, version(original), version(modified), cx)
+        .flex_shrink_0()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .border_b_1()
+        .border_color(cx.theme().border)
+}
+
+fn render_images(
+    images: &ImageDiff,
+    original: &'static str,
+    modified: SharedString,
+    cx: &App,
+) -> Div {
+    image_columns(
+        images,
+        render_image_side(images.original(), "image-original", original.into(), cx),
+        render_image_side(images.modified(), "image-modified", modified, cx),
+        cx,
+    )
+    .size_full()
+    .overflow_hidden()
+}
+
+fn image_columns(
+    images: &ImageDiff,
+    original: impl IntoElement,
+    modified: impl IntoElement,
+    cx: &App,
+) -> Div {
+    let column = || div().flex_1().min_w_0().min_h_0();
+    let show_original = !images.original().is_missing();
+    let show_modified = !images.modified().is_missing();
+    h_flex().items_stretch().children(show_original.then(|| column().child(original))).children(
+        show_modified.then(|| {
+            let column = column();
+            let column = if show_original {
+                column.border_l_1().border_color(cx.theme().border)
+            } else {
+                column
+            };
+            column.child(modified)
+        }),
+    )
+}
+
+fn render_image_side(
+    side: &ImageSide,
+    id: &'static str,
+    version: SharedString,
+    cx: &App,
+) -> impl IntoElement {
+    let pane = v_flex().size_full().min_h_0().p_3();
+    match side {
+        ImageSide::Ready { image, width, height } => pane
+            .child(
+                div().flex_1().min_h_0().overflow_hidden().child(
+                    img(image.clone())
+                        .id(id)
+                        .role(Role::Image)
+                        .accessibility_id(id)
+                        .aria_label(version)
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
+                ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .pt_2()
+                    .text_center()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("{width} × {height}")),
+            ),
+        ImageSide::TooLarge => pane.child(message_panel(i18n::image_preview_too_large(), "", cx)),
+        ImageSide::Unavailable => {
+            pane.child(message_panel(i18n::image_preview_unavailable(), "", cx))
+        },
+        ImageSide::Missing => pane,
     }
 }
 

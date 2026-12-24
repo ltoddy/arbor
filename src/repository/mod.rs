@@ -10,6 +10,7 @@ pub use self::patch::{
 pub use self::patch_write::{DiffAction, DiffRequest};
 pub use self::worktree::{
     BranchKind, ChangeGroup, CommitDetails, CommitEntry, CommitFile, DISPLAY_CONTEXT_LINES,
-    DiffBundle, FileChange, History, LineStats, RefEntry, RepositoryError, RepositorySnapshot,
-    RepositoryWatch, WatchChanges, Worktree, WorktreeEntry, check_worktree, status_letter,
+    DiffBundle, FileChange, FileDiff, History, ImageDiff, ImageSide, LineStats, RefEntry,
+    RepositoryError, RepositorySnapshot, RepositoryWatch, WatchChanges, Worktree, WorktreeEntry,
+    check_worktree, status_letter,
 };

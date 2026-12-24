@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 
 use git2::{Delta, Diff, DiffDelta, DiffFindOptions, DiffOptions, ErrorCode, FileMode};
 
-use crate::repository::worktree::diff_bundle::{DISPLAY_CONTEXT_LINES, DiffBundle, PatchSource};
+use crate::repository::worktree::diff_bundle::{
+    DISPLAY_CONTEXT_LINES, DiffBundle, FileDiff, PatchSource,
+};
 use crate::repository::worktree::{
     BranchKind, LineStats, PATCH_CONTEXT_LINES, RepositoryError, Worktree, change_statuses,
     collect_diff_stats, delta_path, status_label,
@@ -217,15 +219,12 @@ impl Worktree {
         Ok(collect_diff_stats(&unstaged_diff))
     }
 
-    pub fn change_diff_bundle(&self, change: &FileChange) -> Result<DiffBundle, RepositoryError> {
+    pub fn change_diff(&self, change: &FileChange) -> Result<FileDiff, RepositoryError> {
         let error_path = || self.root.join(change.path());
         check_diff_status(change.status, error_path)?;
         let operation_diff = self
             .diff_change(change, PATCH_CONTEXT_LINES)
             .map_err(|source| RepositoryError::git("read diff", error_path(), source))?;
-        let display_diff = self
-            .diff_change(change, DISPLAY_CONTEXT_LINES)
-            .map_err(|source| RepositoryError::git("read full diff", error_path(), source))?;
         let deltas = operation_diff.deltas().enumerate().filter_map(|(index, delta)| {
             if delta_path(&delta) != Some(change.path()) {
                 return None;
@@ -239,15 +238,25 @@ impl Worktree {
             {
                 return None;
             }
-            Some(Ok((index, status)))
+            Some(Ok((index, delta)))
         });
+        let deltas = deltas.collect::<Result<Vec<_>, _>>()?;
+        if let [(_, delta)] = deltas.as_slice()
+            && let Some(images) = self.image_diff(delta, Some(change.group()))
+        {
+            return Ok(images.into());
+        }
+        let display_diff = self
+            .diff_change(change, DISPLAY_CONTEXT_LINES)
+            .map_err(|source| RepositoryError::git("read full diff", error_path(), source))?;
         DiffBundle::collect(
             &operation_diff,
             &display_diff,
-            deltas,
+            deltas.into_iter().map(|(index, delta)| Ok((index, delta.status()))),
             PatchSource::changes(),
             error_path,
         )
+        .map(FileDiff::from)
     }
 
     fn diff_change(

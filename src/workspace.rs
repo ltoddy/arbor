@@ -29,7 +29,7 @@ use self::history::{HistoryEvent, HistoryView};
 use self::labels::branch_label;
 use crate::i18n;
 use crate::repository::{
-    BranchKind, ChangeGroup, CommandError, CommitFile, DiffAction, DiffBundle, FileChange,
+    BranchKind, ChangeGroup, CommandError, CommitFile, DiffAction, FileChange, FileDiff,
     GitWorktree, RepositoryError, RepositorySnapshot, RepositoryWatch, WatchChanges, Worktree,
 };
 use crate::settings::{self, OpenSettings};
@@ -43,7 +43,7 @@ mod file_list;
 mod history;
 mod labels;
 
-type PatchReadResult = Result<DiffBundle, RepositoryError>;
+type PatchReadResult = Result<FileDiff, RepositoryError>;
 
 pub struct WorkspaceView {
     repository: Option<Rc<RepositorySnapshot>>,
@@ -71,6 +71,7 @@ pub struct WorkspaceView {
     repository_read: Option<Task<()>>,
     watch_task: Option<Task<()>>,
     patch_task: Option<Task<()>>,
+    patch_revision: u64,
     file_task: Option<Task<()>>,
     repository_error: Option<String>,
     patch_status: PatchStatus,
@@ -205,6 +206,7 @@ impl WorkspaceView {
             repository_read: None,
             watch_task: None,
             patch_task: None,
+            patch_revision: 0,
             file_task: None,
             repository_error: None,
             patch_status: PatchStatus::default(),
@@ -428,7 +430,7 @@ impl WorkspaceView {
         }
         if self.repository_root() != Some(opening.root.as_path()) {
             self.watch_task = None;
-            self.clear_patch(cx);
+            self.clear_patch(window, cx);
             self.historical_diff = None;
             self.selected = None;
             self.advance_after_index = None;
@@ -540,17 +542,17 @@ impl WorkspaceView {
         self.historical_diff = None;
         let Some(file) = &self.selected else {
             if !same_repository || selection_changed {
-                self.clear_patch(cx);
+                self.clear_patch(window, cx);
             }
             return;
         };
-        if !same_repository || !same_file {
-            self.patch_status = PatchStatus::loading();
-        }
-        if !same_repository
+        let reload = !same_repository
             || selection_changed
-            || changes.is_none_or(|event| event.affects_diff(file))
-        {
+            || changes.is_none_or(|event| event.affects_diff(file));
+        if !same_repository || !same_file {
+            self.set_patch_status(PatchStatus::loading(), window, cx);
+        }
+        if reload {
             self.reload_selected_patch(window, cx);
         }
     }
@@ -595,7 +597,7 @@ impl WorkspaceView {
         self.advance_after_index = None;
         self.historical_diff = None;
         self.selected = Some(file);
-        self.patch_status = PatchStatus::loading();
+        self.set_patch_status(PatchStatus::loading(), window, cx);
         self.reload_selected_patch(window, cx);
     }
 
@@ -603,8 +605,7 @@ impl WorkspaceView {
         let (Some(repository), Some(file)) = (&self.repository, &self.selected) else { return };
         let root = repository.root().to_owned();
         let file = file.clone();
-        let read =
-            cx.background_spawn(async move { Worktree::open(&root)?.change_diff_bundle(&file) });
+        let read = cx.background_spawn(async move { Worktree::open(&root)?.change_diff(&file) });
         self.load_patch(read, window, cx);
     }
 
@@ -618,10 +619,11 @@ impl WorkspaceView {
         let Some(root) = self.repository_root().map(Path::to_owned) else { return };
         self.advance_after_index = None;
         self.historical_diff = Some((id, file.clone()));
-        self.patch_status = PatchStatus::loading();
-        let read = cx.background_spawn(async move {
-            Worktree::discover(&root)?.commit_file_diff_bundle(id, &file)
-        });
+        self.set_patch_status(PatchStatus::loading(), window, cx);
+        let read =
+            cx.background_spawn(
+                async move { Worktree::discover(&root)?.commit_file_diff(id, &file) },
+            );
         self.load_patch(read, window, cx);
     }
 
@@ -649,10 +651,25 @@ impl WorkspaceView {
         }
     }
 
-    fn clear_patch(&mut self, cx: &mut Context<Self>) {
+    fn clear_patch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.patch_task = None;
-        self.patch_status = PatchStatus::default();
+        self.patch_revision += 1;
+        self.set_patch_status(PatchStatus::default(), window, cx);
         self.diff_view.update(cx, DiffView::clear);
+    }
+
+    fn set_patch_status(
+        &mut self,
+        status: PatchStatus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = std::mem::replace(&mut self.patch_status, status);
+        if let PatchStatus::Images(images) = previous {
+            for image in images.into_images() {
+                cx.drop_image(image, Some(window));
+            }
+        }
     }
 
     fn load_patch(
@@ -662,9 +679,14 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         self.sync_diff_mode(cx);
+        self.patch_revision += 1;
+        let revision = self.patch_revision;
         self.patch_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = read.await;
             let _ = this.update_in(cx, |this, window, cx| {
+                if this.patch_revision != revision {
+                    return;
+                }
                 this.patch_task = None;
                 this.install_patch(result, window, cx);
             });
@@ -680,8 +702,12 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.patch_status = match result {
-            Ok(bundle) if !bundle.files().is_empty() => {
+        let status = match result {
+            Ok(FileDiff::Images(images)) => {
+                self.diff_view.update(cx, DiffView::clear);
+                PatchStatus::images(images)
+            },
+            Ok(FileDiff::Text(bundle)) if !bundle.files().is_empty() => {
                 let fingerprint = bundle.fingerprint();
                 let preserve_viewport = self.patch_status.is_ready();
                 if fingerprint.is_some() && self.patch_status.fingerprint() == fingerprint {
@@ -700,6 +726,7 @@ impl WorkspaceView {
             Ok(_) => PatchStatus::unavailable(),
             Err(error) => PatchStatus::error(&error),
         };
+        self.set_patch_status(status, window, cx);
         cx.notify();
     }
 

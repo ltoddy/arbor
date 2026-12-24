@@ -5,9 +5,26 @@ use std::path::{Path, PathBuf};
 use git2::{Buf, Delta, Diff, Patch};
 use gpui_kit::component::diff::DiffFile;
 
-use crate::repository::worktree::RepositoryError;
+use crate::repository::worktree::{ImageDiff, RepositoryError};
 
 pub const DISPLAY_CONTEXT_LINES: u32 = 1_000_000;
+
+pub enum FileDiff {
+    Text(DiffBundle),
+    Images(ImageDiff),
+}
+
+impl From<DiffBundle> for FileDiff {
+    fn from(bundle: DiffBundle) -> Self {
+        Self::Text(bundle)
+    }
+}
+
+impl From<ImageDiff> for FileDiff {
+    fn from(images: ImageDiff) -> Self {
+        Self::Images(images)
+    }
+}
 
 #[derive(Clone)]
 pub struct DiffBundle {

@@ -62,6 +62,7 @@ gpui-kit = { version = "1.1", default-features = false, features = [
     "tree-sitter-yaml",
     "tree-sitter-zig",
 ] }
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
 jiff = "1.1"
 notify = "9"
 serde = { version = "1", features = ["derive"] }

@@ -130,6 +130,9 @@ messages! {
     couldnt_read_changes: ("无法读取更改，请刷新重试", "Couldn’t read changes. Refresh to try again."),
     couldnt_show_diff: ("无法显示此差异", "Couldn’t show this diff"),
     no_textual_diff: ("没有文本差异", "No textual diff"),
+    image_preview_unavailable: ("无法预览此图片", "Image preview unavailable"),
+    image_preview_too_large: ("图片过大，无法预览", "Image is too large to preview"),
+    image_preview_label: ("图片预览", "Image preview"),
     refresh_file_changed: ("如果文件已在磁盘上更改，请刷新。", "Refresh if the file changed on disk."),
 
     staged: ("已暂存", "Staged"),
