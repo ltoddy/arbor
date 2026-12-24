@@ -115,32 +115,8 @@ impl CommitPanel {
             CommitMode::Create => {
                 self.run_commit(&repository, CommitMode::Create, None, window, cx)
             },
-            CommitMode::Amend => Self::confirm_amend(repository, window, cx),
+            CommitMode::Amend => Self::confirm_commit(repository, None, window, cx),
         }
-    }
-
-    fn confirm_amend(
-        repository: Rc<RepositorySnapshot>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let entity = cx.weak_entity();
-        window.open_alert_dialog(cx, move |dialog, _, cx| {
-            let entity = entity.clone();
-            let repository = Rc::clone(&repository);
-            dialog
-                .bg(theme::popup_surface(cx))
-                .confirm()
-                .title(i18n::amend_confirm_title())
-                .description(i18n::amend_confirm_description())
-                .ok_text(i18n::amend_commit())
-                .on_ok(move |_, window, cx| {
-                    let _ = entity.update(cx, |this, cx| {
-                        this.run_commit(&repository, CommitMode::Amend, None, window, cx);
-                    });
-                    true
-                })
-        });
     }
 
     fn request_commit_and_push(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -156,7 +132,7 @@ impl CommitPanel {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.task = None;
                 match result {
-                    Ok(target) => Self::confirm_push(repository, target, window, cx),
+                    Ok(target) => Self::confirm_commit(repository, Some(target), window, cx),
                     Err(error) => this.error = Some(error.to_string()),
                 }
                 cx.emit(CommitPanelEvent::BusyChanged);
@@ -167,30 +143,42 @@ impl CommitPanel {
         cx.notify();
     }
 
-    fn confirm_push(
+    fn confirm_commit(
         repository: Rc<RepositorySnapshot>,
-        target: Upstream,
+        target: Option<Upstream>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let entity = cx.weak_entity();
-        let description = i18n::push_confirm_description(target.label());
+        let push_description =
+            target.as_ref().map(|target| i18n::push_confirm_description(target.label()));
         window.open_alert_dialog(cx, move |dialog, _, cx| {
             let entity = entity.clone();
             let repository = Rc::clone(&repository);
             let target = target.clone();
-            dialog
-                .bg(theme::popup_surface(cx))
-                .confirm()
-                .title(i18n::push_confirm_title())
-                .description(description.clone())
-                .ok_text(i18n::commit_and_push())
-                .on_ok(move |_, window, cx| {
-                    let _ = entity.update(cx, |this, cx| {
-                        this.run_commit(&repository, CommitMode::Create, Some(&target), window, cx);
-                    });
-                    true
-                })
+            let dialog = dialog.bg(theme::popup_surface(cx)).confirm();
+            let (dialog, mode) = match &push_description {
+                Some(description) => (
+                    dialog
+                        .title(i18n::push_confirm_title())
+                        .description(description.clone())
+                        .ok_text(i18n::commit_and_push()),
+                    CommitMode::Create,
+                ),
+                None => (
+                    dialog
+                        .title(i18n::amend_confirm_title())
+                        .description(i18n::amend_confirm_description())
+                        .ok_text(i18n::amend_commit()),
+                    CommitMode::Amend,
+                ),
+            };
+            dialog.on_ok(move |_, window, cx| {
+                let _ = entity.update(cx, |this, cx| {
+                    this.run_commit(&repository, mode, target.as_ref(), window, cx);
+                });
+                true
+            })
         });
     }
 

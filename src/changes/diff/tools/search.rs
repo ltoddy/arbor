@@ -1,3 +1,4 @@
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{DiffDecoration, DiffLinePosition, DiffLineRange};
 use gpui_kit::component::input::Input;
@@ -19,15 +20,17 @@ impl DiffView {
 
     pub fn close_search(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.search_open = false;
+        self.reset_search(cx);
+    }
+
+    fn reset_search(&mut self, cx: &mut Context<Self>) {
         self.clear_search_results();
         self.highlight_split_matches(cx);
         cx.notify();
     }
 
     pub fn update_search(&mut self, cx: &mut Context<Self>) {
-        self.clear_search_results();
-        self.highlight_split_matches(cx);
-        cx.notify();
+        self.reset_search(cx);
         if !self.search_open {
             return;
         }
@@ -105,6 +108,14 @@ impl DiffView {
     }
 
     pub fn render_search(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let button = |id: &'static str, icon: IconName, label: &'static str| {
+            Button::new(id).small().ghost().compact().icon(icon).accessibility_label(label)
+        };
+        let navigate = |id, icon, label, backwards| {
+            button(id, icon, label)
+                .disabled(self.matches.is_empty())
+                .on_click(cx.listener(move |this, _, _, cx| this.move_match(backwards, cx)))
+        };
         div()
             .flex()
             .items_center()
@@ -125,33 +136,15 @@ impl DiffView {
                         self.matches.len()
                     )),
             )
+            .child(navigate(
+                "previous-diff-match",
+                IconName::ChevronUp,
+                i18n::previous_match(),
+                true,
+            ))
+            .child(navigate("next-diff-match", IconName::ChevronDown, i18n::next_match(), false))
             .child(
-                Button::new("previous-diff-match")
-                    .small()
-                    .ghost()
-                    .compact()
-                    .icon(gpui_kit::assets::IconName::ChevronUp)
-                    .accessibility_label(i18n::previous_match())
-                    .disabled(self.matches.is_empty())
-                    .on_click(cx.listener(|this, _, _, cx| this.move_match(true, cx))),
-            )
-            .child(
-                Button::new("next-diff-match")
-                    .small()
-                    .ghost()
-                    .compact()
-                    .icon(gpui_kit::assets::IconName::ChevronDown)
-                    .accessibility_label(i18n::next_match())
-                    .disabled(self.matches.is_empty())
-                    .on_click(cx.listener(|this, _, _, cx| this.move_match(false, cx))),
-            )
-            .child(
-                Button::new("close-diff-search")
-                    .small()
-                    .ghost()
-                    .compact()
-                    .icon(gpui_kit::assets::IconName::X)
-                    .accessibility_label(i18n::close_search())
+                button("close-diff-search", IconName::X, i18n::close_search())
                     .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))),
             )
             .into_any_element()

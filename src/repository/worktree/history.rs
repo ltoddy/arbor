@@ -1,8 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use git2::{
-    Commit, Delta, Diff, DiffDelta, DiffFindOptions, DiffOptions, ErrorCode, Oid, Patch,
-    Repository, Sort,
+    Commit, Delta, Diff, DiffDelta, DiffFindOptions, DiffOptions, ErrorCode, Oid, Repository, Sort,
 };
 use gpui_kit::component::diff::DiffFile;
 
@@ -10,7 +9,10 @@ use crate::repository::error::RepositoryError;
 use crate::repository::worktree::changes::{
     DISPLAY_CONTEXT_LINES, DiffBundle, PATCH_CONTEXT_LINES,
 };
-use crate::repository::worktree::{BranchKind, LineStats, Worktree, delta_path, status_label};
+use crate::repository::worktree::{
+    BranchKind, LineStats, Worktree, delta_path, display_patch_buffer, operation_patch_buffer,
+    patch_line_stats, status_label,
+};
 
 const HISTORY_LIMIT: usize = 500;
 
@@ -223,12 +225,7 @@ impl Worktree {
             .map_err(|source| RepositoryError::git("read commit changes", &self.root, source))?;
         let mut files = Vec::new();
         for (index, delta) in diff.deltas().enumerate() {
-            let stats = Patch::from_diff(&diff, index)
-                .ok()
-                .flatten()
-                .and_then(|patch| patch.line_stats().ok())
-                .map(|(_, additions, deletions)| LineStats::new(additions, deletions))
-                .unwrap_or_default();
+            let stats = patch_line_stats(&diff, index).unwrap_or_default();
             if let Some(file) = CommitFile::from_delta(&delta, stats) {
                 files.push(file);
             }
@@ -259,27 +256,16 @@ impl Worktree {
         }) else {
             return Ok(DiffBundle::new(Vec::new(), String::new(), String::new(), None));
         };
-        let Some(mut operation_patch) = Patch::from_diff(&operation_diff, ix)
-            .map_err(|source| RepositoryError::git("build patch", error_path(), source))?
+        let Some(operation_buffer) =
+            operation_patch_buffer(&operation_diff, ix, entry.status, error_path)?
         else {
             return Ok(DiffBundle::new(Vec::new(), String::new(), String::new(), None));
         };
-        if entry.status == Delta::Typechange && operation_patch.num_hunks() == 0 {
-            return Ok(DiffBundle::new(Vec::new(), String::new(), String::new(), None));
-        }
-        let operation_buffer = operation_patch
-            .to_buf()
-            .map_err(|source| RepositoryError::git("format patch", error_path(), source))?;
         let operation_text = patch_text(&operation_buffer, entry);
 
-        let Some(mut display_patch) = Patch::from_diff(&display_diff, ix)
-            .map_err(|source| RepositoryError::git("build full patch", error_path(), source))?
-        else {
+        let Some(display_buffer) = display_patch_buffer(&display_diff, ix, error_path)? else {
             return Ok(DiffBundle::new(Vec::new(), String::new(), operation_text, None));
         };
-        let display_buffer = display_patch
-            .to_buf()
-            .map_err(|source| RepositoryError::git("format full patch", error_path(), source))?;
         let display_text = patch_text(&display_buffer, entry);
         let files = DiffFile::parse(&display_text)
             .map_err(|source| RepositoryError::patch(error_path(), source))?;

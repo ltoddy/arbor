@@ -4,7 +4,7 @@ use git2::Delta;
 use gpui_kit::base::{ResizeHandleRenderer, ResizeHandleState};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::resizable::resize_handle_appearance;
-use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, v_flex};
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, Theme, ThemeMode, v_flex};
 use gpui_kit::{App, Div, ElementId, Hsla, IntoElement as _, Rems, Styled as _, div, px, rems};
 
 mod palette;
@@ -39,11 +39,20 @@ pub fn panel(fill: Hsla) -> Div {
 }
 
 pub fn toolbar_button(id: impl Into<ElementId>, cx: &App) -> Button {
-    Button::new(id).custom(
+    Button::new(id).small().custom(
         ButtonCustomVariant::new(cx)
             .hover(cx.theme().button_hover)
             .active(cx.theme().button_active),
     )
+}
+
+pub fn toolbar_icon_button(
+    id: &'static str,
+    icon: IconName,
+    label: &'static str,
+    cx: &App,
+) -> Button {
+    toolbar_button(id, cx).icon(icon).accessibility_label(label).tooltip(label)
 }
 
 pub fn dialog_surface(cx: &App) -> Hsla {

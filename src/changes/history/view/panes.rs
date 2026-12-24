@@ -10,8 +10,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, Context, Div, Entity, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, relative,
+    ParentElement as _, Pixels, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window, div, relative,
 };
 
 use crate::changes::history::view::list::Rows;
@@ -27,10 +27,7 @@ impl HistoryView {
                 .with_state(&self.log_split)
                 .child(
                     resizable_panel().w(relative(0.18)).size_range(unit * 6. ..unit * 18.).child(
-                        v_flex()
-                            .size_full()
-                            .min_w_0()
-                            .min_h_0()
+                        pane_column()
                             .text_color(cx.theme().sidebar_foreground)
                             .child(search_field(i18n::filter_refs(), &self.ref_filter, cx))
                             .child(list_panel("history-refs", &self.refs, window, cx)),
@@ -56,10 +53,7 @@ impl HistoryView {
             .selected_ref
             .as_ref()
             .map_or_else(|| SharedString::new_static(i18n::all_refs()), |key| key.name().clone());
-        v_flex()
-            .size_full()
-            .min_w_0()
-            .min_h_0()
+        pane_column()
             .child(
                 h_flex()
                     .min_w_0()
@@ -70,17 +64,9 @@ impl HistoryView {
                         cx,
                     )))
                     .child(
-                        div()
-                            .id("history-scope")
+                        metadata_with_tooltip("history-scope", scope, cx)
                             .max_w(relative(0.33))
-                            .mr_3()
-                            .truncate()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(scope.clone())
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(scope.clone()).build(window, cx)
-                            }),
+                            .mr_3(),
                     ),
             )
             .child(list_panel("history-commits", &self.commits, window, cx))
@@ -120,10 +106,7 @@ impl HistoryView {
     }
 
     fn render_commit_files(&self, count: usize, window: &Window, cx: &App) -> Div {
-        v_flex()
-            .size_full()
-            .min_w_0()
-            .min_h_0()
+        pane_column()
             .child(
                 h_flex()
                     .flex_shrink_0()
@@ -152,10 +135,7 @@ impl HistoryView {
         } else {
             details.message()
         };
-        v_flex()
-            .size_full()
-            .min_w_0()
-            .min_h_0()
+        pane_column()
             .overflow_y_scrollbar()
             .id(SharedString::from(format!("commit-message:{hash}")))
             .child(
@@ -171,16 +151,8 @@ impl HistoryView {
                         i18n::relative_time(details.time())
                     )))
                     .child(
-                        div()
-                            .id("commit-hash")
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .truncate()
-                            .child(hash.clone())
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(hash.clone()).build(window, cx)
-                            }),
+                        metadata_with_tooltip("commit-hash", hash, cx)
+                            .font_family(cx.theme().mono_font_family.clone()),
                     )
                     .child(div().mt_1().text_sm().child(message.to_owned())),
             )
@@ -215,6 +187,20 @@ pub fn render_worktrees(view: &HistoryView, window: &Window, cx: &Context<Histor
                 ),
         )
         .child(list_panel("history-worktrees", &view.worktrees, window, cx))
+}
+
+fn pane_column() -> Div {
+    v_flex().size_full().min_w_0().min_h_0()
+}
+
+fn metadata_with_tooltip(id: &'static str, text: SharedString, cx: &App) -> Stateful<Div> {
+    div()
+        .id(id)
+        .truncate()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(text.clone())
+        .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
 }
 
 fn list_panel<T: 'static>(

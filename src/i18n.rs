@@ -58,7 +58,6 @@ macro_rules! messages {
         $( $(#[$attr])* messages!(@entry $key $(($($arg),+))? : $zh, $en); )+
     };
     (@entry $key:ident : $zh:literal, $en:literal) => {
-        #[allow(dead_code)]
         pub fn $key() -> &'static str {
             match $crate::i18n::Language::current() {
                 $crate::i18n::Language::Chinese => $zh,
@@ -67,7 +66,6 @@ macro_rules! messages {
         }
     };
     (@entry $key:ident ($($arg:ident),+) : $zh:literal, $en:literal) => {
-        #[allow(dead_code)]
         pub fn $key($($arg: impl std::fmt::Display),+) -> String {
             match $crate::i18n::Language::current() {
                 $crate::i18n::Language::Chinese => format!($zh, $($arg = $arg),+),
@@ -125,10 +123,6 @@ messages! {
     no_repository_open: ("未打开仓库", "No repository open"),
     split: ("分栏", "Split"),
     unified: ("统一", "Unified"),
-    previous: ("上一个", "Previous"),
-    next: ("下一个", "Next"),
-    previous_change: ("上一处更改", "Previous change"),
-    next_change: ("下一处更改", "Next change"),
     previous_file: ("上一个文件", "Previous file"),
     next_file: ("下一个文件", "Next file"),
     parent: ("父提交", "Parent"),
@@ -263,10 +257,7 @@ messages! {
     ambiguous_changes: ("文件没有变更或重命名状态不明确", "File is unchanged or its rename status is ambiguous"),
     wrong_change_group: ("此操作不适用于当前变更组", "This action isn’t valid for this change group"),
     stale_diff: ("diff 已过期，请刷新后再修改文件", "The diff is out of date. Refresh before modifying the file."),
-    invalid_index_action: ("文件暂存区操作无效", "Invalid file index action"),
-    changed_before_index: ("暂存区操作前 diff 已变化，未执行操作；请刷新后重试", "The diff changed before the index operation. Nothing was applied. Refresh and try again."),
     changed_before_apply: ("应用 patch 前 diff 已变化，未执行操作；请刷新后重试", "The diff changed before the patch was applied. Nothing was applied. Refresh and try again."),
-    worktree_changed: ("应用 patch 前工作区已变化，未执行操作；请暂停编辑并刷新后重试", "The working tree changed before the patch was applied. Nothing was applied. Pause editing, refresh, and try again."),
     binary_write: ("不支持写入二进制变更", "Binary writes are not supported"),
     unsupported_delta: ("不支持重命名和类型变更", "Renames and type changes are not supported"),
     unsupported_file_mode: ("不支持操作符号链接和子模块", "Symbolic link and submodule operations are not supported"),
@@ -282,11 +273,9 @@ messages! {
     unsupported_status: ("不允许操作冲突或类型变更", "Conflicts and type changes are not permitted"),
     partial_rename: ("重命名不支持部分操作，请使用整个文件的暂存／取消暂存", "Renames can’t be partially applied. Stage or unstage the entire file instead."),
     git_write_lock: ("Git 写入状态锁已损坏，已停止写入；请检查仓库状态并重启应用", "The Git write lock is poisoned. Writes have stopped. Check the repository and restart the app."),
-    missing_target_parent: ("目标没有父目录", "Target has no parent directory"),
     patch_unavailable: ("无法获取 Git 补丁", "Git patch unavailable"),
     missing_delta: ("缺少文件差异记录", "Missing file delta"),
     apply_stdin: ("无法获取 git apply 的标准输入", "Standard input unavailable for git apply"),
-    index_update_failed: ("无法更新 Git 暂存区，请检查仓库状态后重试", "Couldn’t update the Git index. Check the repository and try again."),
     non_utf8_patch: ("文件补丁不是有效的 UTF-8，不能用于写入", "The file patch isn’t valid UTF-8 and can’t be used for writes."),
     start_apply: ("启动 git apply", "Starting git apply"),
     repo_failed: ("Git 仓库操作失败，请检查仓库状态后重试", "Git repository operation failed. Check the repository and try again."),
@@ -312,36 +301,15 @@ messages! {
     check_target: ("检查目标路径", "Checking target path"),
     open_index: ("打开 Git 暂存区", "Opening Git index"),
     read_target_status: ("读取目标状态", "Reading target status"),
-    read_diff: ("读取 Git 差异", "Reading Git diff"),
     read_patch: ("读取 Git 补丁", "Reading Git patch"),
     serialize_patch: ("序列化 Git 补丁", "Serializing Git patch"),
 
-    line_stats(added, deleted): ("新增 {added} 行，删除 {deleted} 行", "Lines added: {added}, deleted: {deleted}"),
-    binary: ("二进制", "Binary"),
-    stats_unavailable: ("统计不可用", "Stats unavailable"),
     partial_unavailable(error): ("部分操作不可用：{error}", "Partial changes unavailable: {error}"),
-    absent_file: ("无此文件", "File not present"),
-    diff_actions: ("更多差异操作", "More diff actions"),
-    show_diff_context: ("显示所有上下文", "Show all context lines"),
-    copied: ("复制", "Copied"),
     stage_block: ("暂存这个变更块", "Stage this change block"),
     unstage_block: ("取消暂存这个变更块", "Unstage this change block"),
-    diff_read_failed(error): ("无法读取 diff：{error}", "Couldn’t read diff: {error}"),
-    reading_diff: ("正在读取 diff", "Reading diff"),
-    empty_diff: ("当前比较范围内无变更", "No changes in this comparison"),
     this_block: ("这个变更块", "This change block"),
-    block_actions: ("变更块操作", "Change block actions"),
-    copy_file_path: ("复制文件路径", "Copy file path"),
-    view_full_file: ("查看完整文件", "View full file"),
-    refresh_diff: ("刷新 diff", "Refresh diff"),
-    close_diff: ("收起 diff", "Close diff"),
-    close_diff_tip: ("收起 diff · Esc", "Close diff · Esc"),
     unified_diff: ("单栏", "Unified"),
     split_diff: ("左右对照", "Side by side"),
-    unified_only: ("此文件仅支持单栏", "Only unified view is available for this file"),
-    entire_file: ("整个文件", "the entire file"),
-    current_block: ("当前块", "the current change block"),
-    selected_lines: ("选中行", "the selected lines"),
     stage_file: ("暂存文件", "Stage file"),
     unstage_file: ("取消暂存文件", "Unstage file"),
     previous_block: ("上一个变更块", "Previous change block"),

@@ -17,6 +17,7 @@ use gpui_kit::{
 };
 
 use crate::changes::diff::continuous::document::ContinuousDocument;
+use crate::changes::diff::continuous::opposite;
 
 pub struct Pane {
     editor: Entity<EditorState>,
@@ -202,13 +203,6 @@ impl PaneRows {
         Self { side, document, search: RefCell::default() }
     }
 
-    fn other(&self) -> DiffSide {
-        match self.side {
-            DiffSide::Original => DiffSide::Modified,
-            DiffSide::Modified => DiffSide::Original,
-        }
-    }
-
     fn install(self: &Rc<Self>, editor: &Entity<EditorState>, cx: &mut App) -> Subscription {
         let (inline, gutter, ruler, bands) = editor.update(cx, |state, cx| {
             let bands: Vec<_> = self
@@ -220,7 +214,7 @@ impl PaneRows {
                     let text = state.text();
                     let bytes =
                         text.line_start_offset(rows.start)..text.line_start_offset(rows.end);
-                    (bytes, rows.len() < band.rows(self.other()).len())
+                    (bytes, rows.len() < band.rows(opposite(self.side)).len())
                 })
                 .collect();
             state.create_line_decorations_collection(self.clone(), cx);
@@ -235,7 +229,7 @@ impl PaneRows {
         let mut previous = None;
         let mut paint = move |cx: &mut App| {
             let color = side_color(rows.side, cx.theme());
-            let missing = side_color(rows.other(), cx.theme());
+            let missing = side_color(opposite(rows.side), cx.theme());
             if previous.replace((color, missing)) == Some((color, missing)) {
                 return;
             }
@@ -291,7 +285,7 @@ impl PaneRows {
             if rows.start >= visible.end {
                 break;
             }
-            let split = rows.start + rows.len().min(band.rows(self.other()).len());
+            let split = rows.start + rows.len().min(band.rows(opposite(self.side)).len());
             for row in rows.start.max(visible.start)..rows.end.min(visible.end) {
                 let bg = if row < split { paired } else { unpaired };
                 lines.push(LineDecoration::new(row).with_background(bg));

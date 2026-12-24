@@ -73,7 +73,6 @@ pub struct ChangesView {
     index_task: Option<Task<()>>,
     repository_error: Option<String>,
     patch_status: PatchStatus,
-    patch_bundle: Option<DiffBundle>,
     advance_after_index: Option<PathBuf>,
 }
 
@@ -186,7 +185,6 @@ impl ChangesView {
             index_task: None,
             repository_error: None,
             patch_status: PatchStatus::default(),
-            patch_bundle: None,
             advance_after_index: None,
         };
         if let Some(path) = path {
@@ -347,31 +345,36 @@ impl ChangesView {
                         this.install_repository(repository, changes.as_ref(), window, cx);
                     },
                     Err(_) if automatic => {},
-                    Err(RepositoryError::NotRepository(path)) => {
-                        let description = i18n::not_repository_description(&path);
-                        window.open_alert_dialog(cx, move |dialog, _, cx| {
-                            dialog
-                                .bg(theme::popup_surface(cx))
-                                .title(i18n::not_git_repository_title())
-                                .description(description.clone())
-                        });
-                    },
-                    Err(RepositoryError::NoWorktree(path)) => {
-                        let description = i18n::no_worktree_description(&path);
-                        window.open_alert_dialog(cx, move |dialog, _, cx| {
-                            dialog
-                                .bg(theme::popup_surface(cx))
-                                .title(i18n::no_worktree_title())
-                                .description(description.clone())
-                        });
-                    },
-                    Err(error) => this.repository_error = Some(error.to_string()),
+                    Err(error) => this.show_repository_error(error, window, cx),
                 }
                 this.notify_workspace_changed(cx);
             });
         });
         self.repository_read = Some(RepositoryRead::new(task, automatic));
         self.notify_workspace_changed(cx);
+    }
+
+    fn show_repository_error(
+        &mut self,
+        error: RepositoryError,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (title, description): (fn() -> &'static str, _) = match error {
+            RepositoryError::NotRepository(path) => {
+                (i18n::not_git_repository_title, i18n::not_repository_description(&path))
+            },
+            RepositoryError::NoWorktree(path) => {
+                (i18n::no_worktree_title, i18n::no_worktree_description(&path))
+            },
+            error => {
+                self.repository_error = Some(error.to_string());
+                return;
+            },
+        };
+        window.open_alert_dialog(cx, move |dialog, _, cx| {
+            dialog.bg(theme::popup_surface(cx)).title(title()).description(description.clone())
+        });
     }
 
     fn watch_repository(watch: RepositoryWatch, window: &Window, cx: &Context<Self>) -> Task<()> {
@@ -437,7 +440,6 @@ impl ChangesView {
             if !same_repository || selection_changed {
                 self.patch_task = None;
                 self.patch_status = PatchStatus::default();
-                self.patch_bundle = None;
                 self.diff.update(cx, |state, cx| state.set_files([], cx));
             }
             return;
@@ -576,7 +578,6 @@ impl ChangesView {
                 if fingerprint.is_some() && self.patch_status.fingerprint() == fingerprint {
                     return;
                 }
-                self.patch_bundle = Some(bundle.clone());
                 let target = self.diff_target();
                 if let (Some(root), Some(target)) =
                     (self.repository.as_ref().map(|r| r.root().to_path_buf()), target)
@@ -587,10 +588,7 @@ impl ChangesView {
                 }
                 self.patch_status.ready(fingerprint)
             },
-            Ok(bundle) => {
-                self.patch_bundle = Some(bundle);
-                PatchStatus::unavailable()
-            },
+            Ok(_) => PatchStatus::unavailable(),
             Err(error) => PatchStatus::error(&error),
         };
         cx.notify();
@@ -670,18 +668,23 @@ impl ChangesView {
                             .child(i18n::changes_count(count)),
                     ),
             );
+        let files = div().size_full().min_h_0();
         let files = if count == 0 {
-            div().size_full().min_h_0().child(
-                div().px_3().py_1p5().text_sm().text_color(cx.theme().muted_foreground).child(
-                    if self.repository.is_some() {
-                        i18n::no_changed_files()
-                    } else {
-                        i18n::no_repository_open()
-                    },
-                ),
+            let message = if self.repository.is_some() {
+                i18n::no_changed_files()
+            } else {
+                i18n::no_repository_open()
+            };
+            files.child(
+                div()
+                    .px_3()
+                    .py_1p5()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(message),
             )
         } else {
-            div().size_full().min_h_0().child(List::new(&self.files).small())
+            files.child(List::new(&self.files).small())
         };
         sidebar.child(
             div().flex_1().min_h_0().child(
@@ -742,28 +745,24 @@ impl ChangesView {
             .children(self.show_repository_progress().then(Spinner::new))
             .child(
                 theme::toolbar_button("refresh-changes", cx)
-                    .small()
                     .label(i18n::refresh())
                     .disabled(busy || self.repository.is_none())
                     .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx))),
             )
             .child(
                 theme::toolbar_button("toggle-changes-sidebar", cx)
-                    .small()
                     .label(sidebar_label)
                     .tooltip_with_action(sidebar_label, &ToggleChangesSidebar::new(), None)
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx))),
             )
             .child(
                 theme::toolbar_button("toggle-history", cx)
-                    .small()
                     .label(history_label)
                     .tooltip_with_action(history_label, &ToggleHistoryPanel::new(), None)
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_history(window, cx))),
             )
             .child(
                 theme::toolbar_button("open-settings", cx)
-                    .small()
                     .label(i18n::menu_settings())
                     .on_click(|_, window, cx| settings::open(window, cx)),
             )
@@ -777,13 +776,16 @@ fn same_worktree_file(previous: Option<&FileChange>, next: Option<&FileChange>) 
 }
 
 fn next_in_group(repository: &RepositorySnapshot, file: &FileChange) -> Option<PathBuf> {
-    let group: Vec<&FileChange> =
-        repository.changes().iter().filter(|candidate| candidate.group() == file.group()).collect();
-    let position = group.iter().position(|candidate| candidate.path() == file.path())?;
-    group
-        .get(position + 1)
-        .or_else(|| group.get(position.checked_sub(1)?))
-        .map(|candidate| candidate.path().to_path_buf())
+    let mut group =
+        repository.changes().iter().filter(|candidate| candidate.group() == file.group());
+    let mut previous = None;
+    while let Some(candidate) = group.next() {
+        if candidate.path() == file.path() {
+            return group.next().or(previous).map(|file| file.path().to_path_buf());
+        }
+        previous = Some(candidate);
+    }
+    None
 }
 
 impl Render for ChangesView {

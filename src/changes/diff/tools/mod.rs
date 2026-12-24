@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::component::diff::{DiffLinePosition, DiffSide};
@@ -6,9 +6,7 @@ use thiserror::Error;
 
 use crate::changes::diff::{DiffTarget, DiffView};
 use crate::i18n;
-use crate::repository::{
-    ChangeBlock, ChangeGroup, DiffAction, DiffPatch, LineEndpoint, PatchError, SourceSide,
-};
+use crate::repository::{ChangeGroup, DiffAction, LineEndpoint, PatchError, SourceSide};
 
 mod render;
 mod search;
@@ -76,37 +74,11 @@ impl ToolSnapshot {
     }
 
     pub fn is_current(&self, view: &DiffView) -> bool {
-        self.resolve(&view.root, view.target.as_ref(), view.revision, &view.patch, || ()).is_some()
+        self.root == view.root
+            && self.target == view.target
+            && self.revision == view.revision
+            && Arc::ptr_eq(&self.patch, &view.patch)
     }
-
-    pub fn resolve<T>(
-        &self,
-        root: &Path,
-        target: Option<&DiffTarget>,
-        revision: u64,
-        patch: &Arc<String>,
-        resolve: impl FnOnce() -> T,
-    ) -> Option<T> {
-        resolve_tool_snapshot(
-            (&self.root, self.target.as_ref(), self.revision, &self.patch),
-            (root, target, revision, patch),
-            resolve,
-        )
-    }
-}
-
-type ToolIdentity<'a, Target> = (&'a Path, Option<&'a Target>, u64, &'a Arc<String>);
-
-fn resolve_tool_snapshot<Target: PartialEq, T>(
-    (root, target, revision, patch): ToolIdentity<'_, Target>,
-    (current_root, current_target, current_revision, current_patch): ToolIdentity<'_, Target>,
-    resolve: impl FnOnce() -> T,
-) -> Option<T> {
-    (root == current_root
-        && target == current_target
-        && revision == current_revision
-        && Arc::ptr_eq(patch, current_patch))
-    .then(resolve)
 }
 
 impl DiffView {
@@ -167,37 +139,24 @@ pub fn endpoint(side: DiffSide, line: usize) -> Result<LineEndpoint> {
     )?)
 }
 
-pub fn action_label(action: DiffAction) -> &'static str {
+fn action_label(action: DiffAction) -> &'static str {
     match action {
         DiffAction::Stage => i18n::stage_block(),
         DiffAction::Unstage => i18n::unstage_block(),
     }
 }
 
-pub fn change_action<'a>(
-    model: &'a DiffPatch,
-    group: ChangeGroup,
-    position: &DiffLinePosition,
-) -> Option<(&'a ChangeBlock, DiffAction)> {
-    model.blocks().iter().find_map(|block| Some((block, block_action(block, group, position)?)))
+fn index_action(group: ChangeGroup) -> DiffAction {
+    match group {
+        ChangeGroup::Unstaged => DiffAction::stage(),
+        ChangeGroup::Staged => DiffAction::unstage(),
+    }
 }
 
-fn block_action(
-    block: &ChangeBlock,
-    group: ChangeGroup,
-    position: &DiffLinePosition,
-) -> Option<DiffAction> {
-    let line = u32::try_from(position.line()).ok()?;
-    let apply = match group {
-        ChangeGroup::Staged => DiffAction::unstage(),
-        ChangeGroup::Unstaged => DiffAction::stage(),
-    };
-    match position.side() {
-        DiffSide::Modified => (block.modified() == Some(line)).then_some(apply),
-        DiffSide::Original => {
-            (block.modified().is_none() && block.original() == Some(line)).then_some(apply)
-        },
-    }
+fn preferred_line(modified: Option<u32>, original: Option<u32>) -> Option<(DiffSide, u32)> {
+    modified
+        .map(|line| (DiffSide::Modified, line))
+        .or_else(|| original.map(|line| (DiffSide::Original, line)))
 }
 
 #[derive(Debug, Error)]

@@ -3,6 +3,8 @@ use std::ops::Range;
 use git2::{Diff, DiffLineType, FileMode, Patch};
 use gpui_kit::component::diff::DiffSide;
 
+use crate::changes::diff::continuous::index as side_index;
+
 pub const DISPLAY_CONTEXT_LINES: u32 = 1_000_000;
 const MAX_INLINE_BYTES: usize = 4096;
 
@@ -217,13 +219,6 @@ impl ContinuousDocument {
             folds.push(visible_end..rows);
         }
         folds
-    }
-}
-
-fn side_index(side: DiffSide) -> usize {
-    match side {
-        DiffSide::Original => 0,
-        DiffSide::Modified => 1,
     }
 }
 

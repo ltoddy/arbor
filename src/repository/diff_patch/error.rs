@@ -263,7 +263,7 @@ impl PatchError {
 }
 
 #[derive(Clone, Debug, Error)]
-#[error("{}", self.label())]
+#[error("{}", self.message())]
 pub enum PartialPatchError {
     Binary,
     Delta,
@@ -294,12 +294,16 @@ impl PartialPatchError {
     }
 
     pub fn label(&self) -> String {
+        self.message().to_owned()
+    }
+
+    fn message(&self) -> &'static str {
         match self {
-            Self::Binary => i18n::partial_binary().to_owned(),
-            Self::Delta => i18n::partial_delta().to_owned(),
-            Self::FileMode => i18n::partial_file_mode().to_owned(),
-            Self::Metadata => i18n::partial_metadata().to_owned(),
-            Self::NoTextHunks => i18n::no_text_hunks().to_owned(),
+            Self::Binary => i18n::partial_binary(),
+            Self::Delta => i18n::partial_delta(),
+            Self::FileMode => i18n::partial_file_mode(),
+            Self::Metadata => i18n::partial_metadata(),
+            Self::NoTextHunks => i18n::no_text_hunks(),
         }
     }
 }

@@ -2,12 +2,13 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 
-use git2::{Delta, Diff, DiffDelta, DiffFindOptions, DiffOptions, ErrorCode, Patch, StatusOptions};
+use git2::{Delta, Diff, DiffDelta, DiffFindOptions, DiffOptions, ErrorCode, StatusOptions};
 use gpui_kit::component::diff::DiffFile;
 
 use crate::repository::error::RepositoryError;
 use crate::repository::worktree::{
-    BranchKind, LineStats, Worktree, collect_diff_stats, delta_path, status_label,
+    BranchKind, LineStats, Worktree, collect_diff_stats, delta_path, display_patch_buffer,
+    operation_patch_buffer, status_label,
 };
 
 pub const PATCH_CONTEXT_LINES: u32 = 3;
@@ -96,7 +97,7 @@ impl DiffBundle {
 }
 
 impl FileChange {
-    fn from_delta(group: ChangeGroup, delta: &DiffDelta<'_>, stats: LineStats) -> Option<Self> {
+    fn from_delta(group: ChangeGroup, delta: &DiffDelta<'_>, stats: &LineStatsMap) -> Option<Self> {
         let status = delta.status();
         if matches!(status, Delta::Unmodified | Delta::Ignored) {
             return None;
@@ -105,7 +106,9 @@ impl FileChange {
             Delta::Renamed => Some(delta.old_file().path()?.to_owned()),
             _ => None,
         };
-        Some(Self { path: delta_path(delta)?.to_owned(), group, status, previous_path, stats })
+        let path = delta_path(delta)?;
+        let stats = stats.get(path).copied().unwrap_or_default();
+        Some(Self { path: path.to_owned(), group, status, previous_path, stats })
     }
 
     pub fn path(&self) -> &Path {
@@ -169,19 +172,16 @@ impl Worktree {
                         .chain(staged)
                         .find(|delta| delta.status() == Delta::Conflicted)
                         .and_then(|delta| {
-                            let stats = stats_for(&unstaged_stats, &delta);
-                            FileChange::from_delta(ChangeGroup::Unstaged, &delta, stats)
+                            FileChange::from_delta(ChangeGroup::Unstaged, &delta, &unstaged_stats)
                         }),
                 );
                 continue;
             }
             changes.extend(staged.and_then(|delta| {
-                let stats = stats_for(&staged_stats, &delta);
-                FileChange::from_delta(ChangeGroup::Staged, &delta, stats)
+                FileChange::from_delta(ChangeGroup::Staged, &delta, &staged_stats)
             }));
             changes.extend(unstaged.and_then(|delta| {
-                let stats = stats_for(&unstaged_stats, &delta);
-                FileChange::from_delta(ChangeGroup::Unstaged, &delta, stats)
+                FileChange::from_delta(ChangeGroup::Unstaged, &delta, &unstaged_stats)
             }));
         }
         changes.sort_unstable_by(|a, b| {
@@ -249,29 +249,17 @@ impl Worktree {
             {
                 continue;
             }
-            let Some(mut patch) = Patch::from_diff(&operation_diff, ix)
-                .map_err(|source| RepositoryError::git("build patch", error_path(), source))?
+            let Some(buffer) = operation_patch_buffer(&operation_diff, ix, status, error_path)?
             else {
                 continue;
             };
-            if status == Delta::Typechange && patch.num_hunks() == 0 {
-                continue;
-            }
-            let buffer = patch
-                .to_buf()
-                .map_err(|source| RepositoryError::git("format patch", error_path(), source))?;
             let operation_text = String::from_utf8_lossy(&buffer);
             operation_text.hash(&mut fingerprint);
             operation_patch.push_str(&operation_text);
 
-            let Some(mut display_patch_handle) = Patch::from_diff(&display_diff, ix)
-                .map_err(|source| RepositoryError::git("build full patch", error_path(), source))?
-            else {
+            let Some(display_buffer) = display_patch_buffer(&display_diff, ix, error_path)? else {
                 continue;
             };
-            let display_buffer = display_patch_handle.to_buf().map_err(|source| {
-                RepositoryError::git("format full patch", error_path(), source)
-            })?;
             let display_text = String::from_utf8_lossy(&display_buffer);
             display_text.hash(&mut fingerprint);
             display_patch.push_str(&display_text);
@@ -323,10 +311,6 @@ impl Worktree {
         }
         Ok(diff)
     }
-}
-
-fn stats_for(stats: &LineStatsMap, delta: &DiffDelta<'_>) -> LineStats {
-    delta_path(delta).and_then(|path| stats.get(path)).copied().unwrap_or_default()
 }
 
 fn check_diff_status(

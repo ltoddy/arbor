@@ -4,14 +4,15 @@ use std::path::PathBuf;
 use git2::{Delta, Oid};
 use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, IndexPath, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, IndexPath, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement as _, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div,
+    App, AppContext as _, Context, Div, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, ScrollStrategy, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 
+use crate::changes::file_row::{compact_row, file_row};
 use crate::changes::history::view::panes::note;
 use crate::changes::labels;
 use crate::changes::path::diff_path;
@@ -69,110 +70,72 @@ impl<T: 'static> ListDelegate for DockList<T> {
     ) -> Option<Self::Item> {
         let row = self.row(ix)?;
         let muted = cx.theme().muted_foreground;
-        let marker = cx.theme().primary;
-        let rem = window.rem_size();
-
-        if row.is_commit {
-            let tooltip = row.tooltip_text();
-            return Some(
-                ListItem::new(row.key.clone()).py_0p5().child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap_2()
-                        .items_center()
-                        .child(
-                            div()
-                                .size_2()
-                                .flex_shrink_0()
-                                .rounded_full()
-                                .border_1()
-                                .border_color(marker)
-                                .when(row.is_merge, |this| this.bg(marker)),
-                        )
-                        .child(
-                            div()
-                                .id("history-row-title")
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_sm()
-                                .child(row.title.clone())
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(tooltip.clone())
-                                        .max_w(window.rem_size() * 42.)
-                                        .build(window, cx)
-                                }),
-                        )
-                        .child(
-                            div()
-                                .w(rem * 7.5)
-                                .min_w_0()
-                                .flex_shrink_0()
-                                .truncate()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(row.author.clone().unwrap_or_default()),
-                        )
-                        .child(
-                            div()
-                                .w(rem * 8.75)
-                                .flex_shrink_0()
-                                .truncate()
-                                .text_xs()
-                                .text_color(muted)
-                                .font_family(cx.theme().mono_font_family.clone())
-                                .child(row.date.clone().unwrap_or_default()),
-                        ),
-                ),
-            );
+        if let Some(commit) = &row.commit {
+            let marker = cx.theme().primary;
+            let rem = window.rem_size();
+            let tooltip = commit.tooltip(row.title.as_str(), row.key.as_str());
+            return Some(compact_row(row.key.clone(), |content| {
+                content
+                    .items_center()
+                    .child(
+                        div()
+                            .size_2()
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(marker)
+                            .when(commit.merge, |this| this.bg(marker)),
+                    )
+                    .child(row.title_element().flex_1().min_w_0().tooltip(move |window, cx| {
+                        Tooltip::new(tooltip.clone())
+                            .max_w(window.rem_size() * 42.)
+                            .build(window, cx)
+                    }))
+                    .child(
+                        div()
+                            .w(rem * 7.5)
+                            .min_w_0()
+                            .flex_shrink_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(commit.author.clone()),
+                    )
+                    .child(
+                        div()
+                            .w(rem * 8.75)
+                            .flex_shrink_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(muted)
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .child(commit.date.clone()),
+                    )
+            }));
         }
 
-        let title = row.title.clone();
         let tooltip = row.accessibility_label();
-        let trailing: Option<AnyElement> = if let Some(status) = row.file_status {
-            Some(
-                labels::file_status_trailing(status, row.file_stats.unwrap_or_default(), cx)
-                    .into_any_element(),
+        let path_or_ref = v_flex()
+            .flex_1()
+            .min_w_0()
+            .child(
+                row.title_element()
+                    .text_ellipsis_start()
+                    .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx)),
             )
+            .children(row.subtitle.clone().map(|subtitle| {
+                div().min_w_0().truncate().text_xs().text_color(muted).child(subtitle)
+            }));
+        let content = |outer: Div| outer.child(path_or_ref);
+        Some(if let Some((status, stats)) = row.file_status {
+            file_row(row.key.clone(), status, stats, cx, content)
         } else {
-            row.trailing.clone().map(|trailing| {
-                div().flex_shrink_0().text_xs().text_color(muted).child(trailing).into_any_element()
+            compact_row(row.key.clone(), |outer| {
+                content(outer).children(row.trailing.clone().map(|trailing| {
+                    div().flex_shrink_0().text_xs().text_color(muted).child(trailing)
+                }))
             })
-        };
-        Some(
-            ListItem::new(row.key.clone()).py_0p5().child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap_2()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .id("history-row-title")
-                                    .truncate()
-                                    .text_ellipsis_start()
-                                    .text_sm()
-                                    .child(title)
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(tooltip.clone()).build(window, cx)
-                                    }),
-                            )
-                            .children(row.subtitle.clone().map(|subtitle| {
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .child(subtitle)
-                            })),
-                    )
-                    .children(trailing),
-            ),
-        )
+        })
     }
 
     fn item_accessibility_label(&self, ix: IndexPath, _: &App) -> Option<SharedString> {
@@ -242,14 +205,9 @@ pub struct Row<T> {
     title: SharedString,
     subtitle: Option<SharedString>,
     trailing: Option<SharedString>,
-    author: Option<SharedString>,
-    date: Option<SharedString>,
-    relative: Option<SharedString>,
-    file_status: Option<Delta>,
-    file_stats: Option<LineStats>,
+    commit: Option<CommitMetadata>,
+    file_status: Option<(Delta, LineStats)>,
     search: String,
-    is_commit: bool,
-    is_merge: bool,
 }
 
 impl<T> Row<T> {
@@ -262,13 +220,8 @@ impl<T> Row<T> {
             title,
             subtitle: None,
             trailing: None,
-            author: None,
-            date: None,
-            relative: None,
+            commit: None,
             file_status: None,
-            file_stats: None,
-            is_commit: false,
-            is_merge: false,
         }
     }
 
@@ -277,61 +230,73 @@ impl<T> Row<T> {
     }
 
     pub fn matches_query(&self, query: impl AsRef<str>) -> bool {
-        self.search.contains(query.as_ref())
+        let query = query.as_ref();
+        self.search.contains(query)
+    }
+
+    fn push_search_text(&mut self, text: impl AsRef<str>) {
+        let text = text.as_ref();
+        self.search.push(' ');
+        self.search.push_str(&text.to_lowercase());
     }
 
     fn subtitle(mut self, text: impl Into<SharedString>) -> Self {
         let text = text.into();
-        self.search.push(' ');
-        self.search.push_str(&text.to_lowercase());
+        self.push_search_text(text.as_str());
         self.subtitle = Some(text);
         self
     }
 
     fn trailing(mut self, text: impl Into<SharedString>) -> Self {
         let text = text.into();
-        self.search.push(' ');
-        self.search.push_str(&text.to_lowercase());
+        self.push_search_text(text.as_str());
         self.trailing = Some(text);
         self
     }
 
+    fn title_element(&self) -> Stateful<Div> {
+        div().id("history-row-title").truncate().text_sm().child(self.title.clone())
+    }
+
     fn accessibility_label(&self) -> SharedString {
         let mut label = self.title.to_string();
-        for part in [&self.author, &self.date, &self.subtitle, &self.trailing].into_iter().flatten()
-        {
+        let commit = self.commit.iter().flat_map(|commit| [&commit.author, &commit.date]);
+        let secondary = [self.subtitle.as_ref(), self.trailing.as_ref()].into_iter().flatten();
+        for part in commit.chain(secondary) {
             label.push_str(", ");
             label.push_str(part);
         }
         label.into()
     }
+}
 
-    fn tooltip_text(&self) -> SharedString {
-        if !self.is_commit {
-            return self.accessibility_label();
+struct CommitMetadata {
+    author: SharedString,
+    date: SharedString,
+    relative: SharedString,
+    merge: bool,
+}
+
+impl CommitMetadata {
+    fn new(entry: &CommitEntry) -> Self {
+        Self {
+            author: SharedString::from(entry.author()),
+            date: SharedString::from(i18n::absolute_time(entry.time())),
+            relative: SharedString::from(i18n::relative_time(entry.time())),
+            merge: entry.parents().len() > 1,
         }
-        let mut lines = vec![self.title.to_string()];
-        let mut meta = String::new();
-        if let Some(author) = &self.author {
-            meta.push_str(author);
-        }
-        if let Some(date) = &self.date {
-            if !meta.is_empty() {
-                meta.push_str(" · ");
-            }
-            meta.push_str(date);
-        }
-        if let Some(relative) = &self.relative {
-            meta.push_str(&format!(" ({relative})"));
-        }
-        if self.is_merge {
-            meta.push_str(&format!(" · {}", i18n::merge()));
-        }
-        if !meta.is_empty() {
-            lines.push(meta);
-        }
-        lines.push(self.key.to_string());
-        lines.join("\n").into()
+    }
+
+    fn tooltip(&self, title: impl AsRef<str>, key: impl AsRef<str>) -> SharedString {
+        let title = title.as_ref();
+        let key = key.as_ref();
+        let separator = if self.author.is_empty() { "" } else { " · " };
+        let merge = if self.merge { format!(" · {}", i18n::merge()) } else { String::new() };
+        format!(
+            "{title}\n{}{separator}{} ({}){merge}\n{key}",
+            self.author, self.date, self.relative
+        )
+        .into()
     }
 }
 
@@ -339,33 +304,23 @@ impl Row<Oid> {
     pub fn commit(entry: &CommitEntry) -> Self {
         let id = entry.id();
         let hash = id.to_string();
-        let merge = entry.parents().len() > 1;
         let subject = if entry.summary().is_empty() {
             SharedString::new_static(i18n::no_subject())
         } else {
             SharedString::from(entry.summary())
         };
-        let author = SharedString::from(entry.author());
-        let date = SharedString::from(i18n::absolute_time(entry.time()));
-        let relative = SharedString::from(i18n::relative_time(entry.time()));
+        let commit = CommitMetadata::new(entry);
         let mut row = Self::new(hash, id, subject);
-        row.search.push(' ');
-        row.search.push_str(&author.as_ref().to_lowercase());
-        row.search.push(' ');
-        row.search.push_str(&date.as_ref().to_lowercase());
-        row.search.push(' ');
-        row.search.push_str(&relative.as_ref().to_lowercase());
-        if merge {
+        for text in [&commit.author, &commit.date, &commit.relative] {
+            row.push_search_text(text.as_str());
+        }
+        if commit.merge {
             row.search.push(' ');
             row.search.push_str(i18n::merge());
         }
         row.search.push(' ');
         row.search.push_str(&row.key);
-        row.author = Some(author);
-        row.date = Some(date);
-        row.relative = Some(relative);
-        row.is_commit = true;
-        row.is_merge = merge;
+        row.commit = Some(commit);
         row
     }
 }
@@ -385,8 +340,7 @@ impl Row<CommitFile> {
         let mut row =
             Self::new(format!("{:?}:{:?}", file.previous_path(), file.path()), file.clone(), path)
                 .trailing(SharedString::new_static(i18n::status(file.status_label())));
-        row.file_status = Some(file.status());
-        row.file_stats = Some(file.stats());
+        row.file_status = Some((file.status(), file.stats()));
         row
     }
 }

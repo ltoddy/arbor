@@ -18,19 +18,13 @@ use gpui_kit::{
 
 use crate::changes::diff::DiffView;
 use crate::changes::diff::continuous::ContinuousSelection;
-use crate::changes::diff::tools::ToolSnapshot;
-use crate::repository::{ChangeBlock, ChangeGroup, DiffAction};
+use crate::changes::diff::tools::{ToolSnapshot, action_label, index_action, preferred_line};
+use crate::repository::DiffAction;
 use crate::{i18n, settings};
 
 impl DiffView {
-    pub fn change_markers(&self, cx: &App) -> Vec<DiffGutterMarker> {
-        if self.read_only() {
-            return Vec::new();
-        }
-        let Some(target) = self.target.as_ref() else {
-            return Vec::new();
-        };
-        let Some(group) = target.group else {
+    fn change_markers(&self, cx: &App) -> Vec<DiffGutterMarker> {
+        let Some(group) = self.target.as_ref().and_then(|target| target.group) else {
             return Vec::new();
         };
         let Some(model) = self.model.as_ref().filter(|model| model.partial_error().is_none())
@@ -41,13 +35,10 @@ impl DiffView {
             return Vec::new();
         };
         let path = file.path().clone();
-        let apply_label = match group {
-            ChangeGroup::Unstaged => i18n::stage_block(),
-            ChangeGroup::Staged => i18n::unstage_block(),
-        };
+        let apply_label = action_label(index_action(group));
         let mut markers = Vec::new();
         for block in model.blocks() {
-            let Some((side, line)) = marker_position(block) else {
+            let Some((side, line)) = preferred_line(block.modified(), block.original()) else {
                 continue;
             };
             let position = DiffLinePosition::new(path.clone(), side, line as usize);
@@ -59,7 +50,7 @@ impl DiffView {
         markers
     }
 
-    pub fn render_unified(&self, marker_snapshot: ToolSnapshot, cx: &Context<Self>) -> AnyElement {
+    fn render_unified(&self, marker_snapshot: ToolSnapshot, cx: &Context<Self>) -> AnyElement {
         let view = cx.weak_entity();
         let click_view = view.clone();
         let markers = self.change_markers(cx);
@@ -71,7 +62,6 @@ impl DiffView {
             .iter()
             .any(|file| file.additions() > 0 || file.deletions() > 0);
         let mut diff = Diff::new(&self.state)
-            .size_full()
             .header_visible(!text_patch)
             .soft_wrap(settings::wrap_diff_lines(cx))
             .hunk_separator(DiffHunkSeparator::LineInfo)
@@ -90,30 +80,14 @@ impl DiffView {
                     return div().into_any_element();
                 };
                 let position = marker.position().clone();
-                let (actions, busy) = {
-                    let this = view.read(cx);
-                    (this.marker_actions(&marker_snapshot, &position), this.writes_busy())
-                };
-                let label = match actions.len() {
-                    0 => i18n::this_block(),
-                    1 => actions[0].2,
-                    _ => i18n::block_actions(),
-                };
-                let icon = match actions.as_slice() {
-                    [(_, DiffAction::Stage, _)] => IconName::ChevronsLeft,
-                    [(_, DiffAction::Unstage, _)] => IconName::ChevronsRight,
-                    _ if position.side() == DiffSide::Original => IconName::ChevronsRight,
-                    _ => IconName::ChevronsLeft,
-                };
-                let disabled = busy || actions.is_empty();
-                let button = block_arrow(marker.id().clone(), icon, label).disabled(disabled);
-                let snapshot = marker_snapshot.clone();
-                match actions.as_slice() {
-                    [] => button.into_any_element(),
-                    [(_, action, _)] => {
-                        let action = *action;
-                        button
-                            .on_click(move |_, window, cx| {
+                let this = view.read(cx);
+                let id = marker.id().clone();
+                if let Some((_, action)) = this.marker_action(&marker_snapshot, &position) {
+                    block_arrow(id, action_icon(action), action_label(action))
+                        .disabled(this.writes_busy())
+                        .on_click({
+                            let snapshot = marker_snapshot.clone();
+                            move |_, window, cx| {
                                 view.update(cx, |this, cx| {
                                     this.apply_marker_action(
                                         &snapshot,
@@ -123,32 +97,15 @@ impl DiffView {
                                         cx,
                                     );
                                 });
-                            })
-                            .into_any_element()
-                    },
-                    _ => button
-                        .dropdown_menu(move |mut menu, _, _cx| {
-                            for &(_, action, item_label) in &actions {
-                                let snapshot = snapshot.clone();
-                                let position = position.clone();
-                                let view = view.clone();
-                                menu = menu.item(PopupMenuItem::new(item_label).on_click(
-                                    move |_, window, cx| {
-                                        view.update(cx, |this, cx| {
-                                            this.apply_marker_action(
-                                                &snapshot,
-                                                position.clone(),
-                                                action,
-                                                window,
-                                                cx,
-                                            );
-                                        });
-                                    },
-                                ));
                             }
-                            menu
                         })
-                        .into_any_element(),
+                        .into_any_element()
+                } else {
+                    let icon = match position.side() {
+                        DiffSide::Original => IconName::ChevronsRight,
+                        DiffSide::Modified => IconName::ChevronsLeft,
+                    };
+                    block_arrow(id, icon, i18n::this_block()).disabled(true).into_any_element()
                 }
             });
         }
@@ -165,51 +122,39 @@ impl DiffView {
             let split = split.clone();
             let apply_view = view.clone();
             let apply_snapshot = snapshot.clone();
-            let available =
-                self.target.as_ref().and_then(|target| target.group).map(|group| match group {
-                    ChangeGroup::Unstaged => DiffAction::stage(),
-                    ChangeGroup::Staged => DiffAction::unstage(),
-                });
+            let available = self.target.as_ref().and_then(|target| target.group).map(index_action);
             let busy = self.writes_busy();
             let controls = split.read(cx).gutter_controls(self.change_markers(cx), move |marker| {
-                let arrow = |id: &'static str, icon: IconName, label: &'static str, action| {
+                let arrow = |id: &'static str, action| {
                     let enabled = !busy && Some(action) == available;
-                    let view = apply_view.clone();
-                    let snapshot = apply_snapshot.clone();
-                    let position = marker.position().clone();
-                    block_arrow(id, icon, label)
+                    block_arrow(id, action_icon(action), action_label(action))
                         .w(relative(0.5))
                         .h_full()
                         .tab_stop(enabled)
                         .disabled(!enabled)
-                        .on_click(move |_, window, cx| {
-                            let _ = view.update(cx, |this, cx| {
-                                this.apply_marker_action(
-                                    &snapshot,
-                                    position.clone(),
-                                    action,
-                                    window,
-                                    cx,
-                                );
-                            });
+                        .on_click({
+                            let view = apply_view.clone();
+                            let snapshot = apply_snapshot.clone();
+                            let position = marker.position().clone();
+                            move |_, window, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    this.apply_marker_action(
+                                        &snapshot,
+                                        position.clone(),
+                                        action,
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            }
                         })
                 };
                 div()
                     .id(marker.id().clone())
                     .flex()
                     .size_full()
-                    .child(arrow(
-                        "stage-block",
-                        IconName::ChevronsLeft,
-                        i18n::stage_block(),
-                        DiffAction::stage(),
-                    ))
-                    .child(arrow(
-                        "unstage-block",
-                        IconName::ChevronsRight,
-                        i18n::unstage_block(),
-                        DiffAction::unstage(),
-                    ))
+                    .child(arrow("stage-block", DiffAction::stage()))
+                    .child(arrow("unstage-block", DiffAction::unstage()))
                     .into_any_element()
             });
             let right = pending.clone();
@@ -346,11 +291,10 @@ fn block_arrow(id: impl Into<ElementId>, icon: IconName, label: &'static str) ->
     Button::new(id).xsmall().ghost().compact().icon(icon).accessibility_label(label).tooltip(label)
 }
 
-fn marker_position(block: &ChangeBlock) -> Option<(DiffSide, u32)> {
-    match (block.modified(), block.original()) {
-        (Some(line), _) => Some((DiffSide::Modified, line)),
-        (None, Some(line)) => Some((DiffSide::Original, line)),
-        (None, None) => None,
+fn action_icon(action: DiffAction) -> IconName {
+    match action {
+        DiffAction::Stage => IconName::ChevronsLeft,
+        DiffAction::Unstage => IconName::ChevronsRight,
     }
 }
 

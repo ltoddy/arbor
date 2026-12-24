@@ -9,8 +9,9 @@ use crate::repository::diff_patch::PatchError;
 
 pub fn validate_patch_for_write(raw: impl AsRef<str>) -> Result<()> {
     let raw = raw.as_ref();
-    let diff = git2::Diff::from_buffer(raw.as_bytes())
-        .map_err(|source| PatchError::git(i18n::validate_patch(), source))?;
+    let diff = git2::Diff::from_buffer(raw.as_bytes()).map_err(|source| {
+        GitOperationError::from(PatchError::git(i18n::validate_patch(), source))
+    })?;
     if diff.deltas().len() != 1 {
         return Err(GitOperationError::expected_one_file_patch());
     }
@@ -38,7 +39,7 @@ pub fn validate_patch_for_write(raw: impl AsRef<str>) -> Result<()> {
     Ok(())
 }
 
-pub fn validate_relative_path(path: impl AsRef<Path>) -> Result<()> {
+fn validate_relative_path(path: impl AsRef<Path>) -> Result<()> {
     let path = path.as_ref();
     if path.as_os_str().is_empty() || path.as_os_str().as_encoded_bytes().ends_with(b"/") {
         return Err(GitOperationError::invalid_relative_path());

@@ -17,11 +17,6 @@ use self::validate::{repository_root, validate_patch_for_write, validate_target}
 
 static GIT_WRITE: Mutex<()> = Mutex::new(());
 
-pub fn with_git_write<T>(operation: impl FnOnce() -> Result<T>) -> Result<T> {
-    let _guard = GIT_WRITE.lock().map_err(|_| GitOperationError::write_lock_poisoned())?;
-    operation()
-}
-
 #[derive(Clone)]
 pub struct DiffRequest {
     directory: PathBuf,
@@ -52,16 +47,15 @@ impl DiffRequest {
     }
 
     pub fn execute(&self) -> Result<()> {
-        with_git_write(|| {
-            execute(
-                &self.directory,
-                &self.path,
-                self.group,
-                self.patch.as_str(),
-                &self.scope,
-                self.action,
-            )
-        })
+        let _guard = GIT_WRITE.lock().map_err(|_| GitOperationError::write_lock_poisoned())?;
+        execute(
+            &self.directory,
+            &self.path,
+            self.group,
+            self.patch.as_str(),
+            &self.scope,
+            self.action,
+        )
     }
 }
 
@@ -81,7 +75,7 @@ impl DiffAction {
     }
 }
 
-pub fn read_file_patch(
+fn read_file_patch(
     cwd: impl AsRef<Path>,
     path: impl AsRef<Path>,
     group: ChangeGroup,
@@ -141,7 +135,7 @@ pub fn read_file_patch(
     String::from_utf8(output).map_err(GitOperationError::non_utf8_write_patch)
 }
 
-pub fn execute(
+fn execute(
     cwd: impl AsRef<Path>,
     path: impl AsRef<Path>,
     group: ChangeGroup,
@@ -166,30 +160,23 @@ pub fn execute(
     if current != expected_patch {
         return Err(GitOperationError::stale_diff());
     }
-    validate_patch_for_write(&current)?;
-    let model = DiffPatch::parse(&current)?;
+    validate_patch_for_write(current.as_str())?;
+    let model = DiffPatch::parse(current.as_str()).map_err(GitOperationError::from)?;
     let direction = if action == DiffAction::Stage {
         PatchDirection::forward()
     } else {
         PatchDirection::reverse()
     };
-    let patch = model.selected_patch(scope, direction)?;
-    run_apply(&root, &patch, true, true)?;
+    let patch = model.selected_patch(scope, direction).map_err(GitOperationError::from)?;
+    run_apply(&root, patch.as_str(), true)?;
     validate_target(&repository, &root, path)?;
     if read_file_patch(&root, path, group)? != current {
         return Err(GitOperationError::diff_changed_before_apply());
     }
-    run_apply(&root, &patch, true, false)
-        .map_err(GitOperationError::applying_partial_index_patch)?;
-    Ok(())
+    run_apply(&root, patch.as_str(), false).map_err(GitOperationError::applying_partial_index_patch)
 }
 
-fn run_apply(
-    root: impl AsRef<Path>,
-    patch: impl AsRef<str>,
-    cached: bool,
-    check: bool,
-) -> Result<()> {
+fn run_apply(root: impl AsRef<Path>, patch: impl AsRef<str>, check: bool) -> Result<()> {
     let root = root.as_ref();
     let patch = patch.as_ref();
     let mut command = Command::new("git");
@@ -205,10 +192,8 @@ fn run_apply(
         "apply",
         "--verbose",
         "--whitespace=nowarn",
+        "--cached",
     ]);
-    if cached {
-        command.arg("--cached");
-    }
     if check {
         command.arg("--check");
     }

@@ -52,30 +52,28 @@ impl GitWorktree {
     }
 
     pub fn upstream(&self) -> Result<Upstream, CommandError> {
-        let action = "read the current branch";
-        let output = self.run(action, self.command().args(["symbolic-ref", "--quiet", "HEAD"]))?;
-        if output.status.code() == Some(1) && output.stderr.is_empty() {
+        let Some(mut branch) = self.checked_optional(
+            "read the current branch",
+            self.command().args(["symbolic-ref", "--quiet", "HEAD"]),
+        )?
+        else {
             return Err(CommandError::invalid(
                 "cannot push from a detached HEAD; check out a branch first",
             ));
-        }
-        if !output.status.success() {
-            return Err(CommandError::git(action, output));
-        }
-        let branch = output_line(&output.stdout)?;
+        };
+        branch.truncate(without_newline(&branch).len());
+        let branch = parse_git_text(branch)?;
         let name = branch
             .strip_prefix("refs/heads/")
             .ok_or_else(|| CommandError::invalid("HEAD does not point to a local branch"))?;
-        let action = "resolve the current branch commit";
-        let head = self.run(
-            action,
-            self.command().args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]),
-        )?;
-        if head.status.code() == Some(1) && head.stderr.is_empty() {
+        if self
+            .checked_optional(
+                "resolve the current branch commit",
+                self.command().args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]),
+            )?
+            .is_none()
+        {
             return Err(CommandError::invalid("the current branch has no commit to push"));
-        }
-        if !head.status.success() {
-            return Err(CommandError::git(action, head));
         }
 
         let remote = self.upstream_config(name, "remote")?;
@@ -103,17 +101,17 @@ impl GitWorktree {
                 "remote '{remote}' has no configured push URL"
             )));
         }
-        let urls = self.checked(
+        let mut url = self.checked(
             "read the upstream remote's push URL",
             self.command().args(["remote", "get-url", "--push", "--all", "--", &remote]),
         )?;
-        let url = without_newline(&urls);
+        url.truncate(without_newline(&url).len());
         if url.is_empty() || url.contains(&b'\n') {
             return Err(CommandError::invalid(format!(
                 "remote '{remote}' must have exactly one push URL"
             )));
         }
-        Ok(Upstream::new(self.root.clone(), branch.to_owned(), remote, destination, url.to_vec()))
+        Ok(Upstream::new(self.root.clone(), branch, remote, destination, url))
     }
 
     fn validate_upstream(&self, target: &Upstream) -> Result<(), CommandError> {
@@ -230,23 +228,34 @@ impl GitWorktree {
         let branch = branch.as_ref();
         let field = field.as_ref();
         let key = format!("branch.{branch}.{field}");
-        let values = self.config_values(&key)?.ok_or_else(|| {
+        let mut value = self.config_values(key)?.ok_or_else(|| {
             CommandError::invalid(format!("branch '{branch}' has no configured upstream"))
         })?;
-        let value = values.strip_suffix(&[0]).unwrap_or(&values);
+        if value.last() == Some(&0) {
+            value.pop();
+        }
         if value.is_empty() || value.iter().any(|byte| matches!(byte, 0 | b'\n' | b'\r')) {
             return Err(CommandError::invalid(format!(
                 "branch '{branch}' has an invalid or ambiguous upstream {field}"
             )));
         }
-        parse_git_text(value).map(str::to_owned)
+        parse_git_text(value)
     }
 
     fn config_values(&self, key: impl AsRef<str>) -> Result<Option<Vec<u8>>, CommandError> {
         let key = key.as_ref();
-        let action = "read the upstream configuration";
-        let output =
-            self.run(action, self.command().args(["config", "--null", "--get-all", key]))?;
+        self.checked_optional(
+            "read the upstream configuration",
+            self.command().args(["config", "--null", "--get-all", key]),
+        )
+    }
+
+    fn checked_optional(
+        &self,
+        action: &'static str,
+        command: &mut Command,
+    ) -> Result<Option<Vec<u8>>, CommandError> {
+        let output = self.run(action, command)?;
         if output.status.success() {
             Ok(Some(output.stdout))
         } else if output.status.code() == Some(1) && output.stderr.is_empty() {
@@ -360,12 +369,8 @@ fn without_newline(output: &[u8]) -> &[u8] {
     output.strip_suffix(b"\n").unwrap_or(output)
 }
 
-fn output_line(output: &[u8]) -> Result<&str, CommandError> {
-    parse_git_text(without_newline(output))
-}
-
-fn parse_git_text(output: &[u8]) -> Result<&str, CommandError> {
-    str::from_utf8(output).map_err(|_| {
+fn parse_git_text(output: Vec<u8>) -> Result<String, CommandError> {
+    String::from_utf8(output).map_err(|_| {
         CommandError::invalid("the current branch or upstream name is not valid UTF-8")
     })
 }

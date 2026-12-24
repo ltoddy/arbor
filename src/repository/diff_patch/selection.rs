@@ -49,11 +49,20 @@ impl DiffPatch {
 
     pub fn selected_changed_line_count(&self, scope: &PatchScope) -> Result<usize> {
         self.validate_scope(scope)?;
-        Ok(self
-            .source_lines
+        Ok(self.count_selected_changes(scope))
+    }
+
+    fn count_selected_changes(&self, scope: &PatchScope) -> usize {
+        self.source_lines
             .iter()
             .filter(|line| line.is_changed() && Self::includes(scope, line))
-            .count())
+            .count()
+    }
+
+    fn file_mode(&self) -> Option<&str> {
+        self.header.iter().find_map(|line| {
+            line.strip_prefix("new file mode ").or_else(|| line.strip_prefix("deleted file mode "))
+        })
     }
 
     pub fn selected_patch(&self, scope: &PatchScope, direction: PatchDirection) -> Result<String> {
@@ -76,14 +85,7 @@ impl DiffPatch {
                 .iter()
                 .find(|line| line.starts_with("diff --git "))
                 .ok_or_else(PatchError::missing_git_header)?;
-            let mode = self
-                .header
-                .iter()
-                .find_map(|line| {
-                    line.strip_prefix("new file mode ")
-                        .or_else(|| line.strip_prefix("deleted file mode "))
-                })
-                .ok_or_else(PatchError::missing_empty_file_mode)?;
+            let mode = self.file_mode().ok_or_else(PatchError::missing_empty_file_mode)?;
             if !matches!(mode.trim(), "100644" | "100755") {
                 return Err(PatchError::empty_file_mode_unsupported());
             }
@@ -127,7 +129,8 @@ impl DiffPatch {
         if let Some(error) = &self.partial_error {
             return Err(PatchError::partial(error.clone()));
         }
-        if self.selected_changed_line_count(scope)? == 0 {
+        let selected_count = self.count_selected_changes(scope);
+        if selected_count == 0 {
             return Err(PatchError::no_changed_lines());
         }
         let reverse = direction == PatchDirection::Reverse;
@@ -151,10 +154,9 @@ impl DiffPatch {
             .ok_or_else(PatchError::invalid_modified_path)?;
         let (source_path, target_path) =
             if reverse { (new_path, old_path) } else { (old_path, new_path) };
-        let all_selected = self.selected_changed_line_count(scope)?
-            == self.source_lines.iter().filter(|line| line.is_changed()).count();
         let source_missing = source_path == "/dev/null";
-        let target_missing = target_path == "/dev/null" && all_selected;
+        let target_missing = target_path == "/dev/null"
+            && selected_count == self.source_lines.iter().filter(|line| line.is_changed()).count();
         let a_path = if old_path == "/dev/null" {
             change_prefix(new_path, 'a')?
         } else {
@@ -171,14 +173,7 @@ impl DiffPatch {
             .find(|line| line.starts_with("diff --git "))
             .ok_or_else(PatchError::missing_git_header)?
             .clone();
-        let mode = self
-            .header
-            .iter()
-            .find_map(|line| {
-                line.strip_prefix("new file mode ")
-                    .or_else(|| line.strip_prefix("deleted file mode "))
-            })
-            .unwrap_or("100644\n");
+        let mode = self.file_mode().unwrap_or("100644\n");
         if source_missing {
             output.push_str(&format!("new file mode {mode}"));
         } else if target_missing {
@@ -198,35 +193,19 @@ impl DiffPatch {
             if !hunk_lines.iter().any(|line| line.is_changed() && Self::includes(scope, line)) {
                 continue;
             }
-            let mut lines: Vec<_> = hunk_lines.iter().collect();
-            if reverse {
-                let mut start = 0;
-                while start < lines.len() {
-                    if !lines[start].is_changed() {
-                        start += 1;
-                        continue;
-                    }
-                    let end = lines[start..]
-                        .iter()
-                        .position(|line| !line.is_changed())
-                        .map_or(lines.len(), |offset| start + offset);
-                    lines[start..end].sort_by_key(|line| line.origin != '+');
-                    start = end;
-                }
-            }
             let mut body = String::new();
             let mut old_count = 0u32;
             let mut new_count = 0u32;
             let mut old_eof = false;
             let mut new_eof = false;
-            for line in lines {
+            let append_line = |line: &SourceLine| -> Result<()> {
                 let origin = match (reverse, line.origin) {
                     (true, '+') => '-',
                     (true, '-') => '+',
                     (_, origin) => origin,
                 };
                 let origin = match (origin, Self::includes(scope, line)) {
-                    ('+', false) => continue,
+                    ('+', false) => return Ok(()),
                     ('-', false) => ' ',
                     (origin, _) => origin,
                 };
@@ -249,6 +228,12 @@ impl DiffPatch {
                 if line.has_no_newline() {
                     body.push_str("\\ No newline at end of file\n");
                 }
+                Ok(())
+            };
+            if reverse {
+                reverse_hunk_lines(hunk_lines).try_for_each(append_line)?;
+            } else {
+                hunk_lines.iter().try_for_each(append_line)?;
             }
             let (start, count) = if reverse {
                 (hunk.modified_start, hunk.modified_count)
@@ -273,4 +258,12 @@ impl DiffPatch {
             .map_err(|source| PatchError::git(i18n::invalid_partial_patch(), source))?;
         Ok(output)
     }
+}
+
+fn reverse_hunk_lines(lines: &[SourceLine]) -> impl Iterator<Item = &SourceLine> {
+    lines.chunk_by(|a, b| a.is_changed() == b.is_changed()).flat_map(|run| {
+        run.iter()
+            .filter(|line| line.origin == '+')
+            .chain(run.iter().filter(|line| line.origin != '+'))
+    })
 }

@@ -4,6 +4,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogFooter, DialogId};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::radio::{Radio, RadioGroup};
+use gpui_kit::component::searchable_list::SearchableListDelegate;
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
@@ -20,8 +21,7 @@ use crate::Quit;
 use crate::changes::{OpenRepository, RefreshChanges, ToggleChangesSidebar, ToggleHistoryPanel};
 use crate::i18n::{self, Language};
 use crate::settings::store::{
-    Appearance, DEFAULT_DIFF_SIZE, DEFAULT_INTERFACE_SIZE, DIFF_SIZES, INTERFACE_SIZES,
-    Preferences, StoreError,
+    Appearance, DEFAULT_DIFF_SIZE, DEFAULT_INTERFACE_SIZE, DIFF_SIZES, INTERFACE_SIZES, Preferences,
 };
 use crate::settings::{OpenSettings, Settings, commit, discard_preview, preview};
 
@@ -30,9 +30,9 @@ pub struct SettingsView {
     appearance: Appearance,
     language: Language,
     interface_font: Entity<FontSelect>,
-    interface_size: Entity<SelectState<Vec<FontSize>>>,
+    interface_size: Entity<FontSizeSelect>,
     diff_font: Entity<FontSelect>,
-    diff_size: Entity<SelectState<Vec<FontSize>>>,
+    diff_size: Entity<FontSizeSelect>,
     _subscriptions: [Subscription; 4],
     wrap_diff_lines: bool,
     last_repository: Option<PathBuf>,
@@ -56,42 +56,21 @@ impl SettingsView {
         let message = settings.load_error.as_ref().map(i18n::load_settings_failed);
         let interface = font_index(&choices, preferences.interface_font());
         let diff = font_index(&choices, preferences.diff_font());
-        let interface_size_index =
-            INTERFACE_SIZES.iter().position(|size| *size == preferences.interface_font_size());
-        let diff_size_index =
-            DIFF_SIZES.iter().position(|size| *size == preferences.diff_font_size());
+        let interface_size = preferences.interface_font_size();
+        let diff_size = preferences.diff_font_size();
         let appearance = preferences.appearance();
         let language = preferences.language();
         let wrap_diff_lines = preferences.wrap_diff_lines();
         let last_repository = preferences.last_repository().map(|path| path.to_path_buf());
-        let interface_font = cx.new(|cx| {
-            SelectState::new(SearchableVec::new(choices.clone()), Some(interface), window, cx)
-                .searchable(true)
-        });
-        let diff_font = cx.new(|cx| {
-            SelectState::new(SearchableVec::new(choices), Some(diff), window, cx).searchable(true)
-        });
-        let interface_size = cx.new(|cx| {
-            SelectState::new(
-                INTERFACE_SIZES.into_iter().map(FontSize::new).collect::<Vec<_>>(),
-                interface_size_index.map(|ix| IndexPath::default().row(ix)),
-                window,
-                cx,
-            )
-        });
-        let diff_size = cx.new(|cx| {
-            SelectState::new(
-                DIFF_SIZES.into_iter().map(FontSize::new).collect::<Vec<_>>(),
-                diff_size_index.map(|ix| IndexPath::default().row(ix)),
-                window,
-                cx,
-            )
-        });
+        let interface_font = font_select(choices.clone(), interface, window, cx);
+        let diff_font = font_select(choices, diff, window, cx);
+        let interface_size = font_size_select(&INTERFACE_SIZES, interface_size, window, cx);
+        let diff_size = font_size_select(&DIFF_SIZES, diff_size, window, cx);
         let subscriptions = [
-            cx.subscribe(&interface_font, |this, _, _: &SelectEvent<_>, cx| this.preview(cx)),
-            cx.subscribe(&interface_size, |this, _, _: &SelectEvent<_>, cx| this.preview(cx)),
-            cx.subscribe(&diff_font, |this, _, _: &SelectEvent<_>, cx| this.preview(cx)),
-            cx.subscribe(&diff_size, |this, _, _: &SelectEvent<_>, cx| this.preview(cx)),
+            Self::subscribe_to_preview(&interface_font, cx),
+            Self::subscribe_to_preview(&interface_size, cx),
+            Self::subscribe_to_preview(&diff_font, cx),
+            Self::subscribe_to_preview(&diff_size, cx),
         ];
         Self {
             dialog: None,
@@ -135,6 +114,13 @@ impl SettingsView {
         preferences
     }
 
+    fn subscribe_to_preview<D: SearchableListDelegate>(
+        select: &Entity<SelectState<D>>,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe(select, |this, _, _: &SelectEvent<D>, cx| this.preview(cx))
+    }
+
     fn preview(&self, cx: &mut App) {
         if !self.saving {
             preview(self.preferences(cx), cx);
@@ -148,29 +134,7 @@ impl SettingsView {
         self.language = language;
         let preferences = self.preferences(cx);
         preview(preferences.clone(), cx);
-        let store = cx.global::<Settings>().store.clone();
-        let write = cx.background_spawn(async move {
-            store.save(&preferences)?;
-            Ok(preferences)
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let result: Result<_, StoreError> = write.await;
-            let _ = this.update_in(cx, |this, _window, cx| {
-                match result {
-                    Ok(preferences) => {
-                        let language_changed = commit(preferences, cx);
-                        if language_changed {
-                            cx.dispatch_action(&RefreshChanges::new());
-                        }
-                    },
-                    Err(error) => {
-                        this.message = Some(i18n::save_settings_failed(error));
-                    },
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        Self::persist(preferences, SaveKind::language_change(), window, cx);
     }
 
     pub fn save(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -180,19 +144,25 @@ impl SettingsView {
         let preferences = self.preferences(cx);
         self.saving = true;
         self.message = None;
+        Self::persist(preferences, SaveKind::explicit(), window, cx);
+        cx.notify();
+    }
+
+    fn persist(preferences: Preferences, kind: SaveKind, window: &Window, cx: &mut Context<Self>) {
         let store = cx.global::<Settings>().store.clone();
-        let write = cx.background_spawn(async move {
-            store.save(&preferences)?;
-            Ok(preferences)
-        });
+        let write =
+            cx.background_spawn(async move { store.save(&preferences).map(|()| preferences) });
         cx.spawn_in(window, async move |this, cx| {
-            let result: Result<_, StoreError> = write.await;
+            let result = write.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.saving = false;
+                let is_explicit = matches!(kind, SaveKind::Explicit);
+                if is_explicit {
+                    this.saving = false;
+                }
                 match result {
                     Ok(preferences) => {
                         let language_changed = commit(preferences, cx);
-                        if let Some(id) = this.dialog {
+                        if is_explicit && let Some(id) = this.dialog {
                             window.close_dialog_by_id(id, cx);
                         }
                         if language_changed {
@@ -207,7 +177,6 @@ impl SettingsView {
             });
         })
         .detach();
-        cx.notify();
     }
 
     fn render_language(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -249,49 +218,33 @@ impl SettingsView {
     }
 
     fn render_interface_grid(&self) -> impl IntoElement {
-        div()
-            .grid()
-            .grid_cols(2)
-            .gap_3()
-            .child(field(
-                i18n::interface_font(),
-                Select::new(&self.interface_font)
-                    .id("interface-font")
-                    .accessibility_label(i18n::interface_font())
-                    .disabled(self.saving)
-                    .w_full(),
-            ))
-            .child(field(
+        font_grid(
+            self.render_font_field("interface-font", i18n::interface_font(), &self.interface_font),
+            self.render_font_field(
+                "interface-font-size",
                 i18n::interface_font_size(),
-                Select::new(&self.interface_size)
-                    .id("interface-font-size")
-                    .accessibility_label(i18n::interface_font_size())
-                    .disabled(self.saving)
-                    .w_full(),
-            ))
+                &self.interface_size,
+            ),
+        )
     }
 
     fn render_diff_grid(&self) -> impl IntoElement {
-        div()
-            .grid()
-            .grid_cols(2)
-            .gap_3()
-            .child(field(
-                i18n::diff_font(),
-                Select::new(&self.diff_font)
-                    .id("diff-font")
-                    .accessibility_label(i18n::diff_font())
-                    .disabled(self.saving)
-                    .w_full(),
-            ))
-            .child(field(
-                i18n::diff_font_size(),
-                Select::new(&self.diff_size)
-                    .id("diff-font-size")
-                    .accessibility_label(i18n::diff_font_size())
-                    .disabled(self.saving)
-                    .w_full(),
-            ))
+        font_grid(
+            self.render_font_field("diff-font", i18n::diff_font(), &self.diff_font),
+            self.render_font_field("diff-font-size", i18n::diff_font_size(), &self.diff_size),
+        )
+    }
+
+    fn render_font_field<D: SearchableListDelegate>(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        state: &Entity<SelectState<D>>,
+    ) -> impl IntoElement {
+        field(
+            label,
+            Select::new(state).id(id).accessibility_label(label).disabled(self.saving).w_full(),
+        )
     }
 
     fn render_wrap_switch(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -391,6 +344,25 @@ impl Render for SettingsView {
     }
 }
 
+enum SaveKind {
+    LanguageChange,
+    Explicit,
+}
+
+impl SaveKind {
+    fn language_change() -> Self {
+        Self::LanguageChange
+    }
+
+    fn explicit() -> Self {
+        Self::Explicit
+    }
+}
+
+fn font_grid(family: impl IntoElement, size: impl IntoElement) -> impl IntoElement {
+    div().grid().grid_cols(2).gap_3().child(family).child(size)
+}
+
 fn field(label: &'static str, control: impl IntoElement) -> impl IntoElement {
     v_flex().min_w_0().gap_1().child(div().text_sm().child(label)).child(control)
 }
@@ -450,6 +422,30 @@ impl SelectItem for FontSize {
 }
 
 type FontSelect = SelectState<SearchableVec<FontChoice>>;
+type FontSizeSelect = SelectState<Vec<FontSize>>;
+
+fn font_select(
+    choices: Vec<FontChoice>,
+    selected: IndexPath,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<FontSelect> {
+    cx.new(|cx| {
+        SelectState::new(SearchableVec::new(choices), Some(selected), window, cx).searchable(true)
+    })
+}
+
+fn font_size_select(
+    sizes: &[u8],
+    selected: u8,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<FontSizeSelect> {
+    let index =
+        sizes.iter().position(|size| *size == selected).map(|ix| IndexPath::default().row(ix));
+    let choices = sizes.iter().copied().map(FontSize::new).collect::<Vec<_>>();
+    cx.new(|cx| SelectState::new(choices, index, window, cx))
+}
 
 fn font_index(choices: &[FontChoice], family: Option<&str>) -> IndexPath {
     let ix = choices.iter().position(|choice| choice.family.as_deref() == family).unwrap_or(0);

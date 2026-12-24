@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use git2::{Delta, Diff, DiffDelta, Patch, Reference, Repository, RepositoryOpenFlags};
+use git2::{Buf, Delta, Diff, DiffDelta, Patch, Reference, Repository, RepositoryOpenFlags};
 
 use crate::repository::error::RepositoryError;
 
@@ -138,19 +138,57 @@ pub fn status_letter(status: Delta) -> &'static str {
     }
 }
 
-pub fn collect_diff_stats(diff: &Diff<'_>) -> HashMap<PathBuf, LineStats> {
+fn collect_diff_stats(diff: &Diff<'_>) -> HashMap<PathBuf, LineStats> {
     let mut stats = HashMap::new();
     for (index, delta) in diff.deltas().enumerate() {
         let Some(path) = delta_path(&delta) else {
             continue;
         };
-        let Ok(Some(patch)) = Patch::from_diff(diff, index) else {
-            continue;
-        };
-        let Ok((_, additions, deletions)) = patch.line_stats() else {
-            continue;
-        };
-        stats.insert(path.to_path_buf(), LineStats::new(additions, deletions));
+        if let Some(lines) = patch_line_stats(diff, index) {
+            stats.insert(path.to_path_buf(), lines);
+        }
     }
     stats
+}
+
+fn patch_line_stats(diff: &Diff<'_>, index: usize) -> Option<LineStats> {
+    let patch = Patch::from_diff(diff, index).ok().flatten()?;
+    let (_, additions, deletions) = patch.line_stats().ok()?;
+    Some(LineStats::new(additions, deletions))
+}
+
+fn operation_patch_buffer(
+    diff: &Diff<'_>,
+    index: usize,
+    status: Delta,
+    error_path: impl Fn() -> PathBuf,
+) -> Result<Option<Buf>, RepositoryError> {
+    let Some(mut patch) = Patch::from_diff(diff, index)
+        .map_err(|source| RepositoryError::git("build patch", error_path(), source))?
+    else {
+        return Ok(None);
+    };
+    if status == Delta::Typechange && patch.num_hunks() == 0 {
+        return Ok(None);
+    }
+    patch
+        .to_buf()
+        .map(Some)
+        .map_err(|source| RepositoryError::git("format patch", error_path(), source))
+}
+
+fn display_patch_buffer(
+    diff: &Diff<'_>,
+    index: usize,
+    error_path: impl Fn() -> PathBuf,
+) -> Result<Option<Buf>, RepositoryError> {
+    let Some(mut patch) = Patch::from_diff(diff, index)
+        .map_err(|source| RepositoryError::git("build full patch", error_path(), source))?
+    else {
+        return Ok(None);
+    };
+    patch
+        .to_buf()
+        .map(Some)
+        .map_err(|source| RepositoryError::git("format full patch", error_path(), source))
 }

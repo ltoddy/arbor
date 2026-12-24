@@ -11,7 +11,8 @@ use gpui_kit::{
     div,
 };
 
-use crate::changes::{ChangesView, labels};
+use crate::changes::ChangesView;
+use crate::changes::file_row::file_row;
 use crate::i18n;
 use crate::repository::{ChangeGroup, FileChange, RepositorySnapshot};
 
@@ -59,25 +60,29 @@ impl FileList {
 
     pub fn index_for_path(&self, path: impl AsRef<Path>) -> Option<IndexPath> {
         let path = path.as_ref();
-        (0..2).find_map(|section| {
-            self.section(section)
-                .iter()
-                .position(|candidate| candidate.path() == path)
-                .map(|row| IndexPath::new(row).section(section))
-        })
+        (0..2).find_map(|section| self.index_for_path_in_section(path, section))
+    }
+
+    fn index_for_path_in_section(
+        &self,
+        path: impl AsRef<Path>,
+        section: usize,
+    ) -> Option<IndexPath> {
+        let path = path.as_ref();
+        self.section(section)
+            .iter()
+            .position(|file| file.path() == path)
+            .map(|row| IndexPath::new(row).section(section))
     }
 
     pub fn initial_selection(&self, previous: Option<&FileChange>) -> Option<IndexPath> {
         if let Some(file) = previous {
             let section = usize::from(file.group() == ChangeGroup::Unstaged);
-            for section in [section, 1 - section] {
-                if let Some(row) = self
-                    .section(section)
-                    .iter()
-                    .position(|candidate| candidate.path() == file.path())
-                {
-                    return Some(IndexPath::new(row).section(section));
-                }
+            if let Some(ix) = [section, 1 - section]
+                .into_iter()
+                .find_map(|section| self.index_for_path_in_section(file.path(), section))
+            {
+                return Some(ix);
             }
         }
         (0..2)
@@ -149,33 +154,24 @@ impl ListDelegate for FileList {
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
             .map(|path| path.display().to_string());
-        Some(
-            ListItem::new(id).py_0p5().child(
+        Some(file_row(id, file.status(), file.stats(), cx, |row| {
+            row.text_sm().children(inclusion).child(
                 h_flex()
-                    .w_full()
-                    .min_w_0()
                     .gap_2()
-                    .text_sm()
-                    .children(inclusion)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .flex_1()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().min_w_0().truncate().child(name))
+                    .children(directory.map(|dir| {
+                        div()
                             .min_w_0()
-                            .child(div().min_w_0().truncate().child(name))
-                            .children(directory.map(|dir| {
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_ellipsis_start()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(dir)
-                            })),
-                    )
-                    .child(labels::file_status_trailing(file.status(), file.stats(), cx)),
-            ),
-        )
+                            .truncate()
+                            .text_ellipsis_start()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(dir)
+                    })),
+            )
+        }))
     }
 
     fn item_accessibility_label(&self, ix: IndexPath, _: &App) -> Option<SharedString> {

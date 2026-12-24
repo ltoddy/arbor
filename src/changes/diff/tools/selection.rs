@@ -1,14 +1,14 @@
-use gpui_kit::component::diff::{DiffLinePosition, DiffLineRange};
+use gpui_kit::component::diff::{DiffLinePosition, DiffLineRange, DiffSide};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::{AppContext as _, Context, Window};
 
 use crate::changes::diff::tools::{
-    ToolError, ToolScope, ToolSnapshot, action_label, change_action, endpoint,
+    ToolError, ToolScope, ToolSnapshot, endpoint, index_action, preferred_line,
 };
 use crate::changes::diff::{DiffView, DiffViewEvent};
 use crate::i18n;
 use crate::repository::{
-    ChangeBlock, ChangeGroup, DiffAction, DiffRequest, LineSelection, PatchScope,
+    ChangeBlock, DiffAction, DiffPatch, DiffRequest, LineSelection, PatchScope,
 };
 
 impl DiffView {
@@ -57,10 +57,10 @@ impl DiffView {
     }
 
     pub fn set_location(&mut self, position: DiffLinePosition, cx: &mut Context<Self>) {
-        self.current_block = self.model.as_ref().and_then(|model| {
-            let source = model.source_position(endpoint(position.side(), position.line()).ok()?)?;
-            model.blocks().iter().find(|block| block.contains(source)).map(ChangeBlock::index)
-        });
+        self.current_block = self
+            .model
+            .as_ref()
+            .and_then(|model| block_at_line(model, position.side(), position.line()));
         self.location = Some(position);
         cx.notify();
     }
@@ -79,30 +79,17 @@ impl DiffView {
 
     pub fn selection_menu(&mut self, mut menu: PopupMenu, cx: &mut Context<Self>) -> PopupMenu {
         self.selection_changed(cx);
-        if self.read_only() {
-            return menu.item(PopupMenuItem::new(i18n::select_changed_lines()).disabled(true));
-        }
-        let Some(target) = &self.target else {
-            return menu;
-        };
-        let Some(group) = target.group else {
-            return menu.item(PopupMenuItem::new(i18n::select_changed_lines()).disabled(true));
-        };
-        let Some(range) = &self.selection_snapshot else {
+        let (Some(group), Some(range)) =
+            (self.target.as_ref().and_then(|target| target.group), &self.selection_snapshot)
+        else {
             return menu.item(PopupMenuItem::new(i18n::select_changed_lines()).disabled(true));
         };
         let block = self.model.as_ref().and_then(|model| {
-            let start = model.source_position(endpoint(range.side(), range.start()).ok()?)?;
-            let end = model.source_position(endpoint(range.end_side(), range.end()).ok()?)?;
-            let blocks = model.blocks();
-            let start = blocks.iter().find(|block| block.contains(start))?;
-            let end = blocks.iter().find(|block| block.contains(end))?;
-            (start.index() == end.index()).then_some(start.index())
+            let start = block_at_line(model, range.side(), range.start())?;
+            let end = block_at_line(model, range.end_side(), range.end())?;
+            (start == end).then_some(start)
         });
-        let action = match group {
-            ChangeGroup::Unstaged => DiffAction::stage(),
-            ChangeGroup::Staged => DiffAction::unstage(),
-        };
+        let action = index_action(group);
         let mut snapshot = self.tool_snapshot();
         snapshot.block = block;
         snapshot.available[1] = block.is_some()
@@ -122,9 +109,9 @@ impl DiffView {
             let view = cx.weak_entity();
             let snapshot = snapshot.clone();
             let scope = *scope;
-            let label = match group {
-                ChangeGroup::Unstaged => i18n::stage_scope(name),
-                ChangeGroup::Staged => i18n::unstage_scope(name),
+            let label = match action {
+                DiffAction::Stage => i18n::stage_scope(name),
+                DiffAction::Unstage => i18n::unstage_scope(name),
             };
             menu = menu.item(
                 PopupMenuItem::new(label)
@@ -157,11 +144,7 @@ impl DiffView {
         let Some(group) = target.group else {
             return;
         };
-        let expected = match group {
-            ChangeGroup::Unstaged => DiffAction::stage(),
-            ChangeGroup::Staged => DiffAction::unstage(),
-        };
-        if action != expected {
+        if action != index_action(group) {
             return;
         }
         let Some(patch_scope) = self.scope_patch(scope) else {
@@ -212,10 +195,9 @@ impl DiffView {
         let Some(file) = self.state.read(cx).files().first().cloned() else {
             return;
         };
-        let (side, number) = match (line.modified_line(), line.original_line()) {
-            (Some(number), _) => (gpui_kit::component::diff::DiffSide::Modified, number),
-            (_, Some(number)) => (gpui_kit::component::diff::DiffSide::Original, number),
-            _ => return,
+        let Some((side, number)) = preferred_line(line.modified_line(), line.original_line())
+        else {
+            return;
         };
         let position = DiffLinePosition::new(file.path().clone(), side, number as usize);
         self.current_block = Some(index);
@@ -225,7 +207,7 @@ impl DiffView {
     }
 
     pub fn move_block(&mut self, backwards: bool, cx: &mut Context<Self>) {
-        let count = self.model.as_ref().map_or(0, |model| model.blocks().len());
+        let count = self.block_count();
         if count == 0 {
             return;
         }
@@ -238,35 +220,23 @@ impl DiffView {
         self.choose_block(next, cx);
     }
 
-    pub fn marker_actions(
+    pub fn marker_action(
         &self,
         snapshot: &ToolSnapshot,
         position: &DiffLinePosition,
-    ) -> Vec<(usize, DiffAction, &'static str)> {
-        snapshot
-            .resolve(&self.root, self.target.as_ref(), self.revision, &self.patch, || {
-                self.resolve_marker_actions(position)
-            })
-            .unwrap_or_default()
-    }
-
-    fn resolve_marker_actions(
-        &self,
-        position: &DiffLinePosition,
-    ) -> Vec<(usize, DiffAction, &'static str)> {
-        let Some(target) = self.target.as_ref() else {
-            return Vec::new();
-        };
-        let Some(group) = target.group else {
-            return Vec::new();
-        };
-        let Some(model) = self.model.as_ref() else {
-            return Vec::new();
-        };
-        let Some((block, action)) = change_action(model, group, position) else {
-            return Vec::new();
-        };
-        vec![(block.index(), action, action_label(action))]
+    ) -> Option<(usize, DiffAction)> {
+        if !snapshot.is_current(self) {
+            return None;
+        }
+        let group = self.target.as_ref()?.group?;
+        let model = self.model.as_ref()?;
+        let line = u32::try_from(position.line()).ok()?;
+        let marker = Some((position.side(), line));
+        let block = model
+            .blocks()
+            .iter()
+            .find(|block| preferred_line(block.modified(), block.original()) == marker)?;
+        Some((block.index(), index_action(group)))
     }
 
     pub fn apply_marker_action(
@@ -280,15 +250,17 @@ impl DiffView {
         if self.writes_busy() {
             return;
         }
-        let Some((index, _, _)) = self
-            .marker_actions(snapshot, &position)
-            .into_iter()
-            .find(|(_, current, _)| *current == action)
-        else {
+        let Some((index, current)) = self.marker_action(snapshot, &position) else { return };
+        if current != action {
             return;
-        };
+        }
         self.current_block = Some(index);
         self.location = Some(position);
         self.request_change(action, ToolScope::block(), window, cx);
     }
+}
+
+fn block_at_line(model: &DiffPatch, side: DiffSide, line: usize) -> Option<usize> {
+    let source = model.source_position(endpoint(side, line).ok()?)?;
+    model.blocks().iter().find(|block| block.contains(source)).map(ChangeBlock::index)
 }

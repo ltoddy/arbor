@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -45,12 +45,11 @@ impl WatchChanges {
         self.diff
             || (file.group() == ChangeGroup::Unstaged
                 && self.paths.iter().any(|path| {
-                    let ancestor =
-                        if path.ends_with(".gitignore") || path.ends_with(".gitattributes") {
-                            path.parent().unwrap_or(path)
-                        } else {
-                            path.as_path()
-                        };
+                    let ancestor = if is_rule_file(path) {
+                        path.parent().unwrap_or(path)
+                    } else {
+                        path.as_path()
+                    };
                     file.path().starts_with(ancestor)
                         || file.previous_path().is_some_and(|path| path.starts_with(ancestor))
                 }))
@@ -215,12 +214,11 @@ impl WorkdirFilter {
         kind: EventKind,
     ) -> Result<bool, git2::Error> {
         let path = path.as_ref();
-        let rule_file = path.ends_with(".gitignore") || path.ends_with(".gitattributes");
         let folder_event = matches!(
             kind,
             EventKind::Create(CreateKind::Folder) | EventKind::Remove(RemoveKind::Folder)
         );
-        if !rule_file
+        if !is_rule_file(path)
             && (repository.is_path_ignored(path)?
                 || folder_event && repository.is_path_ignored(path.join(""))?)
         {
@@ -244,8 +242,14 @@ impl WorkdirFilter {
         if (0..=3).any(|stage| index.get_path(path, stage).is_some()) {
             return Ok(true);
         }
-        let mut prefix = path.iter().collect::<Vec<_>>().join(OsStr::new("/"));
-        prefix.push("/");
+        let mut prefix = OsString::with_capacity(path.as_os_str().len() + 1);
+        for component in path {
+            prefix.push(component);
+            prefix.push("/");
+        }
+        if prefix.is_empty() {
+            prefix.push("/");
+        }
         match index.find_prefix(prefix) {
             Ok(_) => Ok(true),
             Err(error) if error.code() == ErrorCode::NotFound => Ok(false),
@@ -329,6 +333,12 @@ impl WatchPaths {
     }
 
     fn is_lock(path: impl AsRef<Path>) -> bool {
-        path.as_ref().extension().is_some_and(|extension| extension == "lock")
+        let path = path.as_ref();
+        path.extension().is_some_and(|extension| extension == "lock")
     }
+}
+
+fn is_rule_file(path: impl AsRef<Path>) -> bool {
+    let path = path.as_ref();
+    path.ends_with(".gitignore") || path.ends_with(".gitattributes")
 }

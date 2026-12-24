@@ -171,25 +171,23 @@ impl ChangesView {
         let file_position = self.file_position(cx);
         let state = self.diff.read(cx);
         let mode = state.mode();
-        let block_count = self.diff_view.read(cx).block_count();
-        let split_available = self.diff_view.read(cx).split_available();
-        let read_only = self.diff_view.read(cx).read_only();
-        let navigable = self.patch_status.is_ready()
-            && state.files().iter().any(|file| file.additions() > 0 || file.deletions() > 0);
+        let view = self.diff_view.read(cx);
+        let block_count = view.block_count();
+        let split_available = view.split_available();
+        let read_only = view.read_only();
         let differences =
             state.files().iter().map(|file| file.additions() + file.deletions()).sum::<usize>();
+        let navigable = self.patch_status.is_ready() && differences > 0;
         let block_selector = self.diff_view.update(cx, |view, cx| view.block_selector(cx));
         let file_index_button = (!read_only).then(|| {
             let stage =
                 self.selected.as_ref().is_some_and(|file| file.group() == ChangeGroup::Unstaged);
             let label = if stage { i18n::stage_file() } else { i18n::unstage_file() };
-            theme::toolbar_button("diff-file-index", cx)
-                .small()
-                .label(label)
-                .disabled(!navigable)
-                .on_click(cx.listener(|this, _, window, cx| {
+            theme::toolbar_button("diff-file-index", cx).label(label).disabled(!navigable).on_click(
+                cx.listener(|this, _, window, cx| {
                     this.diff_view.update(cx, |view, cx| view.request_file_index(window, cx));
-                }))
+                }),
+            )
         });
         let controls = if self.missing_diff_side().is_some() {
             div()
@@ -223,6 +221,13 @@ impl ChangesView {
                 }))
                 .into_any_element()
         };
+        let block_button = |id, icon, label, backwards| {
+            theme::toolbar_icon_button(id, icon, label, cx).disabled(block_count == 0).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.diff_view.update(cx, |view, cx| view.move_block(backwards, cx));
+                }),
+            )
+        };
         h_flex()
             .min_w_0()
             .flex_shrink_0()
@@ -235,32 +240,16 @@ impl ChangesView {
             .border_1()
             .border_color(cx.theme().border)
             .bg(theme::diff_toolbar_surface(cx))
-            .child(
-                theme::toolbar_button("previous-change", cx)
-                    .small()
-                    .icon(IconName::ChevronUp)
-                    .accessibility_label(i18n::previous_block())
-                    .tooltip(i18n::previous_block())
-                    .disabled(block_count == 0)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.diff_view.update(cx, |view, cx| view.move_block(true, cx));
-                    })),
-            )
-            .child(
-                theme::toolbar_button("next-change", cx)
-                    .small()
-                    .icon(IconName::ChevronDown)
-                    .accessibility_label(i18n::next_block())
-                    .tooltip(i18n::next_block())
-                    .disabled(block_count == 0)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.diff_view.update(cx, |view, cx| view.move_block(false, cx));
-                    })),
-            )
+            .child(block_button(
+                "previous-change",
+                IconName::ChevronUp,
+                i18n::previous_block(),
+                true,
+            ))
+            .child(block_button("next-change", IconName::ChevronDown, i18n::next_block(), false))
             .child(block_selector)
             .child(
                 theme::toolbar_button("search-diff", cx)
-                    .small()
                     .icon(IconName::Search)
                     .accessibility_label(i18n::search_diff())
                     .tooltip(i18n::search_diff_tip())
@@ -270,44 +259,39 @@ impl ChangesView {
                     })),
             )
             .children(file_position.map(|(position, total)| {
-                let (previous, next) = adjacent_positions(position, total);
+                let following = position + 1;
+                let file_button = |id, icon, label, destination: Option<usize>| {
+                    theme::toolbar_icon_button(id, icon, label, cx)
+                        .disabled(destination.is_none())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some(position) = destination {
+                                this.select_file_at(position, window, cx);
+                            }
+                        }))
+                };
                 h_flex()
                     .flex_shrink_0()
                     .border_l_1()
                     .border_color(cx.theme().border)
                     .pl_2()
-                    .child(
-                        theme::toolbar_button("previous-file", cx)
-                            .small()
-                            .icon(IconName::ChevronLeft)
-                            .accessibility_label(i18n::previous_file())
-                            .tooltip(i18n::previous_file())
-                            .disabled(previous.is_none())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(position) = previous {
-                                    this.select_file_at(position, window, cx);
-                                }
-                            })),
-                    )
+                    .child(file_button(
+                        "previous-file",
+                        IconName::ChevronLeft,
+                        i18n::previous_file(),
+                        position.checked_sub(1),
+                    ))
                     .child(
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(i18n::file_position(position + 1, total)),
+                            .child(i18n::file_position(following, total)),
                     )
-                    .child(
-                        theme::toolbar_button("next-file", cx)
-                            .small()
-                            .icon(IconName::ChevronRight)
-                            .accessibility_label(i18n::next_file())
-                            .tooltip(i18n::next_file())
-                            .disabled(next.is_none())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(position) = next {
-                                    this.select_file_at(position, window, cx);
-                                }
-                            })),
-                    )
+                    .child(file_button(
+                        "next-file",
+                        IconName::ChevronRight,
+                        i18n::next_file(),
+                        (following < total).then_some(following),
+                    ))
             }))
             .child(
                 div()
@@ -338,21 +322,16 @@ impl ChangesView {
             .text_color(cx.theme().muted_foreground)
             .border_b_1()
             .border_color(cx.theme().border);
+        let version = || div().px_1p5().py_1();
         match self.missing_diff_side() {
-            Some(DiffSide::Original) => row.child(div().px_1p5().py_1().child(modified)),
-            Some(DiffSide::Modified) => row.child(div().px_1p5().py_1().child(original)),
+            Some(DiffSide::Original) => row.child(version().child(modified)),
+            Some(DiffSide::Modified) => row.child(version().child(original)),
             _ if self.diff.read(cx).mode() == DiffMode::Split => row
                 .child(
-                    div()
-                        .w_1_2()
-                        .px_1p5()
-                        .py_1()
-                        .border_r_1()
-                        .border_color(cx.theme().border)
-                        .child(original),
+                    version().w_1_2().border_r_1().border_color(cx.theme().border).child(original),
                 )
-                .child(div().w_1_2().px_1p5().py_1().child(modified)),
-            _ => row.child(div().px_1p5().py_1().child(format!("{original} → {modified}"))),
+                .child(version().w_1_2().child(modified)),
+            _ => row.child(version().child(format!("{original} → {modified}"))),
         }
     }
 }
@@ -367,10 +346,4 @@ fn message_panel(title: &'static str, message: impl IntoElement, cx: &App) -> Di
         .text_center()
         .child(div().font_semibold().child(title))
         .child(div().text_sm().text_color(cx.theme().muted_foreground).child(message))
-}
-
-fn adjacent_positions(position: usize, total: usize) -> (Option<usize>, Option<usize>) {
-    let previous = position.checked_sub(1);
-    let next = (position + 1 < total).then_some(position + 1);
-    (previous, next)
 }

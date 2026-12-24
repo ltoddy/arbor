@@ -39,7 +39,8 @@ impl GitWorktree {
         if paths.is_empty() {
             return Ok(());
         }
-        let gitlinks = self.check_index_paths(paths.iter().copied())?;
+        let selected = paths.iter().map(|path| path.as_os_str().as_encoded_bytes()).collect();
+        let gitlinks = self.check_index_paths(paths.iter().copied(), &selected)?;
         match group {
             ChangeGroup::Staged => {
                 for path in &paths {
@@ -93,8 +94,6 @@ impl GitWorktree {
                         ])
                         .args(&paths),
                 )?;
-                let selected: BTreeSet<_> =
-                    paths.iter().map(|path| path.as_os_str().as_encoded_bytes()).collect();
                 if nul_records(&deleted).any(|path| !selected.contains(path)) {
                     return Err(CommandError::invalid(
                         "unstaging would restore paths outside the selection",
@@ -146,22 +145,21 @@ impl GitWorktree {
     fn check_index_paths<'path>(
         &self,
         paths: impl IntoIterator<Item = &'path Path>,
+        selected: &BTreeSet<&'path [u8]>,
     ) -> Result<BTreeSet<&'path [u8]>, CommandError> {
-        let mut selected = BTreeSet::new();
-        let mut parents = BTreeSet::new();
-        for path in paths {
-            selected.insert(path.as_os_str().as_encoded_bytes());
-            parents
-                .extend(path.ancestors().skip(1).map(|path| path.as_os_str().as_encoded_bytes()));
-        }
+        let parents: BTreeSet<_> = paths
+            .into_iter()
+            .flat_map(|path| path.ancestors().skip(1))
+            .map(|path| path.as_os_str().as_encoded_bytes())
+            .collect();
         let index =
             self.checked("read the index", self.command().args(["ls-files", "--stage", "-z"]))?;
         let mut gitlinks = BTreeSet::new();
         for record in nul_records(&index) {
-            let Some(tab) = record.iter().position(|&b| b == b'\t') else {
+            let mut fields = record.splitn(2, |&b| b == b'\t');
+            let (Some(status), Some(path)) = (fields.next(), fields.next()) else {
                 return Err(CommandError::invalid("Git returned a malformed index entry"));
             };
-            let (status, path) = (&record[..tab], &record[tab + 1..]);
             if let Some(&selected_path) = selected.get(path) {
                 if !status.ends_with(b" 0") {
                     return Err(CommandError::invalid(format!(
