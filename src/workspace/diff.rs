@@ -12,7 +12,8 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, Window, div,
 };
 
-use self::split::{CENTERED_SPLIT, SplitChanged, SplitDiff, SplitDocument, SplitSelection};
+use self::split::{CENTERED_SPLIT, SplitChanged, SplitDiff, SplitSelection};
+use self::split_document::SplitDocument;
 use self::unified_overview::UnifiedOverview;
 use crate::repository::{ChangeGroup, DiffAction, DiffBundle, DiffPatch};
 use crate::{i18n, theme};
@@ -21,7 +22,25 @@ mod content;
 mod patch_actions;
 mod search;
 mod split;
+mod split_connector;
+mod split_document;
+mod split_pane;
+mod split_scroll;
 mod unified_overview;
+
+const SIDES: [DiffSide; 2] = [DiffSide::Original, DiffSide::Modified];
+const LINE_TINT_OPACITY: f32 = 0.12;
+
+fn side_index(side: DiffSide) -> usize {
+    match side {
+        DiffSide::Original => 0,
+        DiffSide::Modified => 1,
+    }
+}
+
+fn side_opposite(side: DiffSide) -> DiffSide {
+    SIDES[1 - side_index(side)]
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiffTarget {

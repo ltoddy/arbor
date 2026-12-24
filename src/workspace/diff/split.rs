@@ -7,45 +7,27 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::diff::{
     DiffFile, DiffGutterMarker, DiffLinePosition, DiffLineRange, DiffSide,
 };
-use gpui_kit::component::input::EditorState;
+use gpui_kit::component::input::{EditorState, GutterColumn, InputHitArea, Position, RopeExt};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Div, DragMoveEvent, EmptyView,
     Entity, EntityId, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Rems, Render, Role,
-    ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window,
-    canvas, div, point, px, rems, size,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+    Point, Rems, Render, Role, ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled,
+    Subscription, Window, canvas, div, point, px, rems, size,
 };
 
-use self::connector::{band_y, boundary_lines, connector, visible_changes};
-pub use self::document::SplitDocument;
-use self::pane::Pane;
-use self::scroll_link::ScrollLink;
-use self::selection::SelectionState;
+use crate::workspace::diff::split_connector::{band_y, boundary_lines, connector, visible_changes};
+use crate::workspace::diff::split_document::SplitDocument;
+use crate::workspace::diff::split_pane::SplitPane;
+use crate::workspace::diff::split_scroll::{Viewport, clamp_y, display_at, source_at};
+use crate::workspace::diff::{SIDES, side_index, side_opposite};
 
-mod connector;
-mod document;
-mod pane;
-mod scroll_link;
-mod selection;
-
-const SIDES: [DiffSide; 2] = [DiffSide::Original, DiffSide::Modified];
 const CONNECTOR_WIDTH: Rems = rems(2.75);
 const PANE_BASE_WIDTH: Rems = rems(6.);
 const BLOCK_CONTROL_SIZE: Rems = rems(1.25);
 const BLOCK_CONTROL_INSET: Rems = rems(0.125);
-const LINE_TINT_OPACITY: f32 = 0.12;
+const SCROLL_EPSILON: f64 = 0.01;
 pub const CENTERED_SPLIT: f32 = 0.5;
-
-fn index(side: DiffSide) -> usize {
-    match side {
-        DiffSide::Original => 0,
-        DiffSide::Modified => 1,
-    }
-}
-
-fn opposite(side: DiffSide) -> DiffSide {
-    SIDES[1 - index(side)]
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SplitSelection {
@@ -90,7 +72,7 @@ impl ResizeDiff {
 pub struct SplitDiff {
     document: Arc<SplitDocument>,
     path: SharedString,
-    panes: [Pane; 2],
+    panes: [SplitPane; 2],
     rows: [usize; 2],
     split_ratio: f32,
     splitter_focus: FocusHandle,
@@ -112,14 +94,14 @@ impl SplitDiff {
     ) -> Self {
         let path = file.path().clone();
         let panes = SIDES.map(|side| {
-            Pane::new(side, document.clone(), path.clone(), file.language(), window, cx)
+            SplitPane::new(side, document.clone(), path.clone(), file.language(), window, cx)
         });
         let rows = SIDES.map(|side| document.row_count(side));
         let active = if rows[1] == 0 { DiffSide::Original } else { DiffSide::Modified };
         let observations = SIDES.map(|side| {
-            cx.observe_in(panes[index(side)].editor(), window, move |this, _, window, cx| {
-                selection::observe(this, side, window, cx);
-                scroll_link::observe(this, side, cx);
+            cx.observe_in(panes[side_index(side)].editor(), window, move |this, _, window, cx| {
+                this.observe_selection(side, window, cx);
+                this.observe_scroll(side, cx);
             })
         });
         Self {
@@ -139,7 +121,7 @@ impl SplitDiff {
     }
 
     fn editor(&self, side: DiffSide) -> &Entity<EditorState> {
-        self.panes[index(side)].editor()
+        self.panes[side_index(side)].editor()
     }
 
     pub fn block_controls(
@@ -363,6 +345,351 @@ impl SplitDiff {
     }
 }
 
+#[derive(Default)]
+struct SelectionState {
+    observed: [(Range<usize>, bool); 2],
+    gutter_drag: Option<GutterDrag>,
+}
+
+#[derive(Clone, Copy)]
+struct GutterDrag {
+    side: DiffSide,
+    anchor: usize,
+    x: Pixels,
+}
+
+impl GutterDrag {
+    fn new(side: DiffSide, anchor: usize, x: Pixels) -> Self {
+        Self { side, anchor, x }
+    }
+}
+
+fn hit_row(editor: &EditorState, at: Point<Pixels>, count: usize) -> Option<(usize, InputHitArea)> {
+    if !editor.input_bounds().contains(&at) {
+        return None;
+    }
+    let hit = editor.hit_test(at)?;
+    let row = hit.row?;
+    if hit.spacer || row >= count {
+        return None;
+    }
+    let bounds = editor.row_bounds(row)?;
+    (bounds.top()..bounds.bottom()).contains(&at.y).then_some((row, hit.area))
+}
+
+impl SplitDiff {
+    fn hit(&self, at: Point<Pixels>, cx: &App) -> Option<(DiffSide, usize, InputHitArea)> {
+        SIDES.into_iter().find_map(|side| {
+            let (row, area) = hit_row(self.editor(side).read(cx), at, self.rows[side_index(side)])?;
+            match area {
+                InputHitArea::Text { .. }
+                | InputHitArea::Gutter { column: Some(GutterColumn::LineNumbers), .. } => {
+                    Some((side, row, area))
+                },
+                InputHitArea::Gutter { column: Some(GutterColumn::Icons), .. } => {
+                    let changes = self.document.changes();
+                    let ix = changes.partition_point(|band| band.rows(side).end <= row);
+                    changes.get(ix)?.rows(side).contains(&row).then_some((side, row, area))
+                },
+                _ => None,
+            }
+        })
+    }
+
+    fn position(&self, side: DiffSide, row: usize) -> DiffLinePosition {
+        DiffLinePosition::new(self.path.clone(), side, row + 1)
+    }
+
+    pub fn icon_position_at(&self, at: Point<Pixels>, cx: &App) -> Option<DiffLinePosition> {
+        let (side, row, InputHitArea::Gutter { column: Some(GutterColumn::Icons), .. }) =
+            self.hit(at, cx)?
+        else {
+            return None;
+        };
+        Some(self.position(side, row))
+    }
+
+    fn native_selection(&self, side: DiffSide, cx: &App) -> Option<SplitSelection> {
+        let state = self.editor(side).read(cx);
+        let range = state.selected_range();
+        let text = state.text();
+        let first = text.offset_to_point(range.start).row;
+        if first >= self.rows[side_index(side)] {
+            return None;
+        }
+        if range.is_empty() {
+            return Some(SplitSelection::new(self.position(side, first), None));
+        }
+        let last = text.offset_to_point(range.end - 1).row;
+        let (anchor, head) =
+            if state.is_selection_reversed() { (last, first) } else { (first, last) };
+        let lines = DiffLineRange::new(self.path.clone(), side, anchor + 1, head + 1);
+        Some(SplitSelection::new(self.position(side, head), Some(lines)))
+    }
+
+    pub fn selection_at(&self, at: Point<Pixels>, cx: &App) -> Option<SplitSelection> {
+        let (side, row, area) = self.hit(at, cx)?;
+        if self.active == side
+            && let Some(selection) = self.native_selection(side, cx)
+            && let Some(lines) = selection.lines()
+        {
+            let selected = match area {
+                InputHitArea::Text { offset, .. } => {
+                    self.editor(side).read(cx).selected_range().contains(&offset)
+                },
+                InputHitArea::Gutter { column: Some(GutterColumn::LineNumbers), .. } => {
+                    (lines.start().min(lines.end())..=lines.start().max(lines.end()))
+                        .contains(&(row + 1))
+                },
+                _ => false,
+            };
+            if selected {
+                return Some(SplitSelection::new(self.position(side, row), Some(lines.clone())));
+            }
+        }
+        let lines = DiffLineRange::new(self.path.clone(), side, row + 1, row + 1);
+        Some(SplitSelection::new(self.position(side, row), Some(lines)))
+    }
+
+    fn publish(&mut self, side: DiffSide, cx: &mut Context<Self>) {
+        let state = self.editor(side).read(cx);
+        self.selection.observed[side_index(side)] =
+            (state.selected_range(), state.is_selection_reversed());
+        cx.emit(self.native_selection(side, cx));
+    }
+
+    fn select_rows(&mut self, side: DiffSide, anchor: usize, head: usize, cx: &mut Context<Self>) {
+        let state = self.editor(side).read(cx);
+        let text = state.text();
+        let range =
+            text.line_start_offset(anchor.min(head))..text.line_start_offset(anchor.max(head) + 1);
+        let reversed = head < anchor;
+        if range != state.selected_range() || reversed != state.is_selection_reversed() {
+            self.editor(side).update(cx, |state, cx| {
+                state.set_selected_range_with_direction(range, reversed, cx)
+            });
+        }
+        self.publish(side, cx);
+    }
+
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.selection.gutter_drag = None;
+        if event.button != MouseButton::Left {
+            return;
+        }
+        let Some((side, row, InputHitArea::Gutter { column: Some(GutterColumn::LineNumbers), .. })) =
+            self.hit(event.position, cx)
+        else {
+            return;
+        };
+        let anchor = if event.modifiers.shift && side == self.active {
+            self.native_selection(side, cx)
+                .map(|s| s.lines().map_or(s.position().line(), DiffLineRange::start) - 1)
+                .unwrap_or(row)
+        } else {
+            row
+        };
+        self.active = side;
+        self.selection.gutter_drag = Some(GutterDrag::new(side, anchor, event.position.x));
+        self.editor(side).focus_handle(cx).focus(window, cx);
+        self.select_rows(side, anchor, row, cx);
+        window.prevent_default();
+        cx.stop_propagation();
+    }
+
+    fn drag_to(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(drag) = self.selection.gutter_drag else { return };
+        let state = self.editor(drag.side).read(cx);
+        let Some((row, _)) = hit_row(state, point(drag.x, at.y), self.rows[side_index(drag.side)])
+        else {
+            return;
+        };
+        if self
+            .native_selection(drag.side, cx)
+            .is_none_or(|selection| selection.position().line() != row + 1)
+        {
+            self.select_rows(drag.side, drag.anchor, row, cx);
+        }
+    }
+
+    fn observe_selection(&mut self, side: DiffSide, window: &Window, cx: &mut Context<Self>) {
+        let state = self.editor(side).read(cx);
+        let current = (state.selected_range(), state.is_selection_reversed());
+        let focused = state.focus_handle(cx).is_focused(window);
+        if focused {
+            self.active = side;
+        }
+        let seen = &mut self.selection.observed[side_index(side)];
+        if *seen != current {
+            *seen = current;
+            if focused {
+                cx.emit(self.native_selection(side, cx));
+            }
+        }
+    }
+
+    fn bind_selection(body: Div, cx: &Context<Self>) -> Div {
+        body.capture_any_mouse_down(cx.listener(Self::mouse_down))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, event: &MouseDownEvent, window, cx| {
+                    if let Some((side, _, InputHitArea::Text { .. })) = view.hit(event.position, cx)
+                        && view.editor(side).focus_handle(cx).is_focused(window)
+                    {
+                        view.active = side;
+                        view.publish(side, cx);
+                    }
+                }),
+            )
+            .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
+                if event.dragging() {
+                    view.drag_to(event.position, cx);
+                } else {
+                    view.selection.gutter_drag = None;
+                }
+            }))
+            .capture_any_mouse_up(cx.listener(|view, event: &MouseUpEvent, _, cx| {
+                if event.button == MouseButton::Left {
+                    view.drag_to(event.position, cx);
+                    view.selection.gutter_drag = None;
+                }
+            }))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|view, _, _, _| view.selection.gutter_drag = None),
+            )
+    }
+}
+
+struct ScrollLink {
+    offsets: [f64; 2],
+    layouts: [Option<Viewport>; 2],
+    leader: DiffSide,
+    reveal: Option<[f64; 2]>,
+}
+
+impl ScrollLink {
+    fn new(leader: DiffSide) -> Self {
+        Self { offsets: [0.; 2], layouts: [None; 2], leader, reveal: None }
+    }
+}
+
+impl SplitDiff {
+    fn observe_scroll(&mut self, side: DiffSide, cx: &mut Context<Self>) {
+        let i = side_index(side);
+        let state = self.editor(side).read(cx);
+        let geometry = Viewport::new(state);
+        let y = state.scroll_y_f64();
+        let previous = self.scroll.offsets[i];
+        let moved = (y - previous).abs() > SCROLL_EPSILON;
+        let resized = geometry != self.scroll.layouts[i];
+        if !moved && !resized {
+            return;
+        }
+        self.scroll.layouts[i] = geometry;
+        if moved {
+            if (y - clamp_y(state, previous)).abs() > SCROLL_EPSILON {
+                self.scroll.reveal = None;
+            }
+            self.scroll.offsets[i] = y;
+            if self.scroll.reveal.is_none() {
+                self.scroll.leader = side;
+            }
+        }
+        if self.scroll.reveal.is_none() && (moved || self.scroll.offsets != [0.; 2]) {
+            let source = self.scroll.leader;
+            let target = side_opposite(source);
+            let from = self.editor(source).read(cx);
+            let to = self.editor(target).read(cx);
+            if let (Some(source_view), Some(target_view)) = (Viewport::new(from), Viewport::new(to))
+            {
+                let top = (-from.scroll_y_f64() / source_view.line_height()).max(0.);
+                let anchor = source_at(from.display_map(), top, self.rows[side_index(source)]);
+                let mapped = self.document.opposite_row(source, anchor);
+                let target_y = -display_at(to.display_map(), mapped, self.rows[side_index(target)])
+                    * target_view.line_height();
+                self.set_scroll_offset(target, target_y, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn set_scroll_offset(&mut self, side: DiffSide, y: f64, cx: &mut Context<Self>) {
+        let editor = self.editor(side);
+        let state = editor.read(cx);
+        let delta = clamp_y(state, y) - state.scroll_y_f64();
+        if delta.abs() > SCROLL_EPSILON {
+            let applied = editor.update(cx, |state, cx| {
+                state.scroll_by_y_f64(delta, cx);
+                state.scroll_y_f64()
+            });
+            self.scroll.offsets[side_index(side)] = applied;
+        }
+    }
+
+    pub fn reveal(&mut self, pos: &DiffLinePosition, cx: &mut Context<Self>) {
+        let side = pos.side();
+        if pos.path() != &self.path || pos.line() > self.rows[side_index(side)] {
+            return;
+        }
+        let center = (pos.line() - 1) as f64 + 0.5;
+        let mapped = self.document.opposite_row(side, center);
+        let targets = SIDES.map(|s| if s == side { center } else { mapped });
+        self.scroll.leader = side;
+        self.scroll.offsets = SIDES.map(|s| self.editor(s).read(cx).scroll_y_f64());
+        self.scroll.reveal = Some(targets);
+        cx.notify();
+    }
+
+    fn schedule_reveal(&self, window: &mut Window, cx: &Context<Self>) {
+        let Some(targets) = self.scroll.reveal else { return };
+        cx.on_next_frame(window, move |view, _, cx| {
+            if view.scroll.reveal != Some(targets) {
+                return;
+            }
+            for side in SIDES {
+                view.observe_scroll(side, cx);
+                if view.scroll.reveal.is_none() {
+                    return;
+                }
+            }
+            let mut unfolded = false;
+            for side in SIDES {
+                let i = side_index(side);
+                let row = targets[i].floor() as usize;
+                let editor = view.editor(side);
+                let map = editor.read(cx).display_map();
+                if row < view.rows[i]
+                    && row < map.buffer_line_count()
+                    && map.is_buffer_line_hidden(row)
+                    && let Ok(line) = u32::try_from(row)
+                {
+                    unfolded |=
+                        editor.update(cx, |state, cx| state.unfold_at(Position::new(line, 0), cx));
+                }
+            }
+            if unfolded {
+                cx.notify();
+                return;
+            }
+            let offsets = SIDES.map(|side| {
+                let i = side_index(side);
+                let state = view.editor(side).read(cx);
+                let viewport = Viewport::new(state)?;
+                let row = display_at(state.display_map(), targets[i], view.rows[i]);
+                Some((viewport, viewport.centered_offset(row)))
+            });
+            if let [Some(left), Some(right)] = offsets {
+                view.scroll.reveal = None;
+                for (side, (viewport, y)) in SIDES.into_iter().zip([left, right]) {
+                    view.scroll.layouts[side_index(side)] = Some(viewport);
+                    view.set_scroll_offset(side, y, cx);
+                }
+            }
+        });
+    }
+}
+
 impl EventEmitter<Option<SplitSelection>> for SplitDiff {}
 impl EventEmitter<SplitChanged> for SplitDiff {}
 
@@ -374,9 +701,9 @@ impl Focusable for SplitDiff {
 
 impl Render for SplitDiff {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        scroll_link::schedule_reveal(self, window, cx);
+        self.schedule_reveal(window, cx);
         let panel = |side| {
-            let pane = &self.panes[index(side)];
+            let pane = &self.panes[side_index(side)];
             div()
                 .relative()
                 .h_full()
@@ -400,6 +727,6 @@ impl Render for SplitDiff {
             self.splitter(cx),
             panel(DiffSide::Modified),
         );
-        selection::bind(body, cx)
+        Self::bind_selection(body, cx)
     }
 }

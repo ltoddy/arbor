@@ -11,8 +11,8 @@ use gpui_kit::{
     size,
 };
 
-use crate::workspace::diff::split::LINE_TINT_OPACITY;
-use crate::workspace::diff::split::document::{ChangeBand, SplitDocument};
+use crate::workspace::diff::LINE_TINT_OPACITY;
+use crate::workspace::diff::split_document::{ChangeBand, SplitDocument};
 
 const BOUNDARY_HEIGHT: Pixels = px(1.);
 

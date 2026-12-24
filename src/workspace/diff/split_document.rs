@@ -4,7 +4,7 @@ use git2::{Diff, DiffLineType, FileMode, Patch};
 use gpui_kit::component::diff::DiffSide;
 
 use crate::repository::DISPLAY_CONTEXT_LINES;
-use crate::workspace::diff::split::index as side_index;
+use crate::workspace::diff::side_index;
 
 const MAX_INLINE_BYTES: usize = 4096;
 

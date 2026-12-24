@@ -16,9 +16,10 @@ use gpui_kit::{
     relative,
 };
 
-use crate::workspace::diff::split::{LINE_TINT_OPACITY, SplitDocument, opposite};
+use crate::workspace::diff::split_document::SplitDocument;
+use crate::workspace::diff::{LINE_TINT_OPACITY, side_opposite};
 
-pub struct Pane {
+pub struct SplitPane {
     editor: Entity<EditorState>,
     path: SharedString,
     rows: Rc<PaneRows>,
@@ -26,7 +27,7 @@ pub struct Pane {
     _subscriptions: [Subscription; 2],
 }
 
-impl Pane {
+impl SplitPane {
     pub fn new(
         side: DiffSide,
         document: Arc<SplitDocument>,
@@ -213,7 +214,7 @@ impl PaneRows {
                     let text = state.text();
                     let bytes =
                         text.line_start_offset(rows.start)..text.line_start_offset(rows.end);
-                    (bytes, rows.len() < band.rows(opposite(self.side)).len())
+                    (bytes, rows.len() < band.rows(side_opposite(self.side)).len())
                 })
                 .collect();
             state.create_line_decorations_collection(self.clone(), cx);
@@ -228,7 +229,7 @@ impl PaneRows {
         let mut previous = None;
         let mut paint = move |cx: &mut App| {
             let color = side_color(rows.side, cx.theme());
-            let missing = side_color(opposite(rows.side), cx.theme());
+            let missing = side_color(side_opposite(rows.side), cx.theme());
             if previous.replace((color, missing)) == Some((color, missing)) {
                 return;
             }
@@ -284,7 +285,7 @@ impl PaneRows {
             if rows.start >= visible.end {
                 break;
             }
-            let split = rows.start + rows.len().min(band.rows(opposite(self.side)).len());
+            let split = rows.start + rows.len().min(band.rows(side_opposite(self.side)).len());
             for row in rows.start.max(visible.start)..rows.end.min(visible.end) {
                 let bg = if row < split { paired } else { unpaired };
                 lines.push(LineDecoration::new(row).with_background(bg));
