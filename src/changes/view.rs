@@ -68,6 +68,7 @@ pub struct ChangesView {
     _appearance_subscription: Subscription,
     picker_task: Option<Task<()>>,
     repository_read: Option<RepositoryRead>,
+    watch_enabled: bool,
     watch_task: Option<Task<()>>,
     patch_task: Option<Task<()>>,
     file_task: Option<Task<()>>,
@@ -185,6 +186,7 @@ impl ChangesView {
             }),
             picker_task: None,
             repository_read: None,
+            watch_enabled: true,
             watch_task: None,
             patch_task: None,
             file_task: None,
@@ -325,14 +327,15 @@ impl ChangesView {
                 .and(self.repository.as_ref())
                 .map(|repo| repo.root().to_owned())
         };
+        let start_watch = self.watch_enabled && !automatic;
         let executor = cx.background_executor().clone();
         let read = cx.background_spawn(async move {
             let worktree =
                 if automatic { Worktree::open(&path)? } else { Worktree::discover(&path)? };
-            let watch = if automatic || watching.as_deref() == Some(worktree.root()) {
-                None
-            } else {
+            let watch = if start_watch && watching.as_deref() != Some(worktree.root()) {
                 worktree.watch(executor).ok()
+            } else {
+                None
             };
             worktree.into_snapshot().map(|repository| (repository, watch))
         });

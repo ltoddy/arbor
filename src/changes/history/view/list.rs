@@ -1,34 +1,36 @@
 use std::borrow::Borrow;
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use git2::Oid;
 use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, IndexPath, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::{ActiveTheme as _, IndexPath, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Div, Entity, Focusable as _, InteractiveElement as _,
     IntoElement, ParentElement as _, ScrollStrategy, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, div,
+    StatefulInteractiveElement as _, Styled as _, Window, div, relative, rems,
 };
 
 use crate::changes::file_row::compact_row;
+use crate::changes::history::view::graph::CommitGraph;
 use crate::changes::history::view::panes::note;
 use crate::changes::labels;
 use crate::i18n;
-use crate::repository::{CommitEntry, RefEntry, WorktreeEntry};
+use crate::repository::{CommitEntry, History, RefEntry, WorktreeEntry};
 
 pub struct DockList<T> {
     rows: Vec<Row<T>>,
     visible: Vec<usize>,
     empty: &'static str,
+    graph: Option<CommitGraph>,
 }
 
 impl<T> DockList<T> {
     pub fn new(rows: impl IntoIterator<Item = Row<T>>, empty: &'static str) -> Self {
         let rows: Vec<_> = rows.into_iter().collect();
         let visible = (0..rows.len()).collect();
-        Self { rows, visible, empty }
+        Self { rows, visible, empty, graph: None }
     }
 
     pub fn row(&self, ix: IndexPath) -> Option<&Row<T>> {
@@ -54,6 +56,33 @@ impl<T> DockList<T> {
     }
 }
 
+impl DockList<Oid> {
+    pub fn commits(history: &History) -> Self {
+        let mut names = HashMap::<_, Vec<_>>::new();
+        for reference in history.refs() {
+            names.entry(reference.id()).or_default().push(reference.name());
+        }
+        let rows = history.commits().iter().map(|entry| {
+            let row = Row::commit(entry);
+            match names.get(&entry.id()) {
+                Some(names) => row.with_refs(names),
+                None => row,
+            }
+        });
+        Self::new(rows, i18n::no_commits_yet())
+    }
+
+    pub fn filter_commits(
+        &mut self,
+        commits: &[CommitEntry],
+        matches: impl FnMut(&Row<Oid>) -> bool,
+        empty: &'static str,
+    ) {
+        self.filter(matches, empty);
+        self.graph = Some(CommitGraph::new(commits, &self.visible));
+    }
+}
+
 impl<T: 'static> ListDelegate for DockList<T> {
     type Item = ListItem;
 
@@ -64,53 +93,55 @@ impl<T: 'static> ListDelegate for DockList<T> {
     fn render_item(
         &mut self,
         ix: IndexPath,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<ListState<Self>>,
     ) -> Option<Self::Item> {
         let row = self.row(ix)?;
         let muted = cx.theme().muted_foreground;
         if let Some(commit) = &row.commit {
-            let marker = cx.theme().primary;
-            let rem = window.rem_size();
             let tooltip = commit.tooltip(row.title.as_str(), row.key.as_str());
-            return Some(compact_row(row.key.clone(), |content| {
-                content
-                    .items_center()
-                    .child(
-                        div()
-                            .size_2()
-                            .flex_shrink_0()
-                            .rounded_full()
-                            .border_1()
-                            .border_color(marker)
-                            .when(commit.merge, |this| this.bg(marker)),
-                    )
-                    .child(row.title_element().flex_1().min_w_0().tooltip(move |window, cx| {
-                        Tooltip::new(tooltip.clone())
-                            .max_w(window.rem_size() * 42.)
-                            .build(window, cx)
-                    }))
-                    .child(
-                        div()
-                            .w(rem * 7.5)
-                            .min_w_0()
-                            .flex_shrink_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(commit.author.clone()),
-                    )
-                    .child(
-                        div()
-                            .w(rem * 8.75)
-                            .flex_shrink_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(muted)
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .child(commit.date.clone()),
-                    )
-            }));
+            return Some(
+                compact_row(row.key.clone(), |content| {
+                    content
+                        .h_6()
+                        .gap_1()
+                        .children(self.graph.as_ref().map(|graph| graph.gutter(ix.row)))
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_1()
+                                .child(row.title_element().min_w_0().tooltip(move |window, cx| {
+                                    Tooltip::new(tooltip.clone())
+                                        .max_w(window.rem_size() * 42.)
+                                        .build(window, cx)
+                                }))
+                                .children(commit.refs_element(cx)),
+                        )
+                        .child(
+                            div()
+                                .w(rems(7.5))
+                                .max_w(relative(0.18))
+                                .flex_shrink_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(commit.author.clone()),
+                        )
+                        .child(
+                            div()
+                                .w(rems(8.75))
+                                .max_w(relative(0.30))
+                                .flex_shrink_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(muted)
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .child(commit.date.clone()),
+                        )
+                })
+                .py_0(),
+            );
         }
 
         let tooltip = row.accessibility_label();
@@ -254,7 +285,9 @@ impl<T> Row<T> {
 
     fn accessibility_label(&self) -> SharedString {
         let mut label = self.title.to_string();
-        let commit = self.commit.iter().flat_map(|commit| [&commit.author, &commit.date]);
+        let commit = self.commit.iter().flat_map(|commit| {
+            [&commit.author, &commit.date].into_iter().chain(commit.refs.iter())
+        });
         let secondary = [self.subtitle.as_ref(), self.trailing.as_ref()].into_iter().flatten();
         for part in commit.chain(secondary) {
             label.push_str(", ");
@@ -268,6 +301,7 @@ struct CommitMetadata {
     author: SharedString,
     date: SharedString,
     relative: SharedString,
+    refs: Option<SharedString>,
     merge: bool,
 }
 
@@ -277,8 +311,30 @@ impl CommitMetadata {
             author: SharedString::from(entry.author()),
             date: SharedString::from(i18n::absolute_time(entry.time())),
             relative: SharedString::from(i18n::relative_time(entry.time())),
+            refs: None,
             merge: entry.parents().len() > 1,
         }
+    }
+
+    fn refs_element(&self, cx: &App) -> Option<Stateful<Div>> {
+        let refs = self.refs.clone()?;
+        Some(
+            div()
+                .id("commit-refs")
+                .max_w(relative(0.45))
+                .min_w_0()
+                .flex_shrink_0()
+                .truncate()
+                .text_xs()
+                .text_color(cx.theme().list_highlight_foreground)
+                .bg(cx.theme().button_hover)
+                .rounded_sm()
+                .px_1()
+                .child(refs.clone())
+                .tooltip(move |window, cx| {
+                    Tooltip::new(refs.clone()).max_w(window.rem_size() * 42.).build(window, cx)
+                }),
+        )
     }
 
     fn tooltip(&self, title: impl AsRef<str>, key: impl AsRef<str>) -> SharedString {
@@ -295,7 +351,17 @@ impl CommitMetadata {
 }
 
 impl Row<Oid> {
-    pub fn commit(entry: &CommitEntry) -> Self {
+    fn with_refs(mut self, names: &[&str]) -> Self {
+        for name in names {
+            self.push_search_text(name);
+        }
+        if let Some(commit) = &mut self.commit {
+            commit.refs = Some(names.join(" · ").into());
+        }
+        self
+    }
+
+    fn commit(entry: &CommitEntry) -> Self {
         let id = entry.id();
         let hash = id.to_string();
         let subject = if entry.summary().is_empty() {

@@ -106,6 +106,10 @@ pub fn panel_resize_handle() -> ResizeHandleRenderer {
     })
 }
 
+pub fn commit_graph_colors(cx: &App) -> [Hsla; 5] {
+    Palette::for_mode(cx.theme().mode).commit_graph_colors()
+}
+
 pub fn file_status_color(status: Delta, cx: &App) -> Hsla {
     Palette::for_mode(cx.theme().mode).file_status(status)
 }

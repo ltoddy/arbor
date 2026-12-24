@@ -42,6 +42,7 @@ pub struct Palette {
     file_deleted: u32,
     file_untracked: u32,
     file_conflicted: u32,
+    commit_graph: [u32; 5],
     error_surface: u32,
     error_border: u32,
 }
@@ -91,6 +92,7 @@ impl Palette {
             file_deleted: 0x6c70_7eff,
             file_untracked: 0xb232_47ff,
             file_conflicted: 0xde1b_2eff,
+            commit_graph: [0x2463_cbff, 0x007d_73ff, 0x8248_b5ff, 0x9b5e_15ff, 0xb443_71ff],
             error_surface: 0xfff6_f5ff,
             error_border: 0xffc4_c5ff,
         }
@@ -131,9 +133,14 @@ impl Palette {
             file_deleted: 0x6f73_7aff,
             file_untracked: 0xe88f_89ff,
             file_conflicted: 0xde6a_66ff,
+            commit_graph: [0x7baaffff, 0x54c3_b0ff, 0xbd96_eaff, 0xdca7_59ff, 0xe68a_b4ff],
             error_surface: 0x5627_2bff,
             error_border: 0x8038_3eff,
         }
+    }
+
+    pub fn commit_graph_colors(&self) -> [Hsla; 5] {
+        self.commit_graph.map(|color| rgba(color).into())
     }
 
     pub fn file_status(&self, status: Delta) -> Hsla {

@@ -1,3 +1,4 @@
+mod graph;
 mod list;
 mod panes;
 #[cfg(test)]
@@ -238,14 +239,11 @@ impl HistoryView {
         let all_refs = SharedString::new_static(i18n::all_refs());
         let refs = std::iter::once(Row::new("all-refs", None, all_refs))
             .chain(history.refs().iter().map(Row::reference));
-        let commits = history.commits().iter().map(Row::commit);
         let worktrees = history.worktrees().iter().map(Row::worktree);
         self.refs.update(cx, |list, _| {
             *list.delegate_mut() = DockList::new(refs, i18n::no_matching_refs())
         });
-        self.commits.update(cx, |list, _| {
-            *list.delegate_mut() = DockList::new(commits, i18n::no_commits_yet())
-        });
+        self.commits.update(cx, |list, _| *list.delegate_mut() = DockList::commits(&history));
         self.worktrees.update(cx, |list, cx| {
             let previous = if same_root {
                 list.selected_index().and_then(|ix| list.delegate().row(ix)).map(Row::value)
@@ -291,7 +289,8 @@ impl HistoryView {
         };
         let selected = self.commits.update(cx, |list, cx| {
             let delegate = list.delegate_mut();
-            delegate.filter(
+            delegate.filter_commits(
+                history.commits(),
                 |row| {
                     reachable.as_ref().is_none_or(|ids| ids.contains(row.value()))
                         && row.matches_query(&query)
