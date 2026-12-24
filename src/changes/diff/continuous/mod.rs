@@ -60,6 +60,7 @@ pub struct ContinuousDiff {
     path: SharedString,
     panes: [Pane; 2],
     rows: [usize; 2],
+    has_block_controls: bool,
     active: DiffSide,
     scroll: ScrollLink,
     selection: SelectionState,
@@ -70,6 +71,7 @@ impl ContinuousDiff {
     pub fn new(
         document: Arc<ContinuousDocument>,
         file: &DiffFile,
+        has_block_controls: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -90,6 +92,7 @@ impl ContinuousDiff {
             path,
             panes,
             rows,
+            has_block_controls,
             active,
             scroll: ScrollLink::new(active),
             selection: SelectionState::default(),
@@ -119,26 +122,33 @@ impl ContinuousDiff {
                 let left = left_editor.read(cx).input_bounds().right();
                 let right = right_editor.read(cx).input_bounds().left();
                 let width = (right - left) * 0.5;
-                let mut controls = Vec::new();
                 if width <= px(0.) {
-                    return controls;
+                    return Vec::new();
                 }
+                let viewport = bounds.intersect(&window.content_mask().bounds);
+                let mut visible_markers = Vec::new();
                 for (editor, markers, x) in
-                    [(left_editor, original, left), (right_editor, modified, right - width)]
+                    [(left_editor, &original, left), (right_editor, &modified, right - width)]
                 {
-                    let Some(visible) = editor.read(cx).visible_row_range() else { continue };
+                    let editor = editor.read(cx);
+                    let Some(visible) = editor.visible_row_range() else { continue };
                     let first =
                         markers.partition_point(|marker| marker.position().line() <= visible.start);
                     for marker in
                         markers[first..].iter().take_while(|m| m.position().line() <= visible.end)
                     {
-                        let Some(row) = editor.read(cx).row_bounds(marker.position().line() - 1)
-                        else {
+                        let Some(row) = editor.row_bounds(marker.position().line() - 1) else {
                             continue;
                         };
-                        if row.bottom() <= bounds.top() || row.top() >= bounds.bottom() {
-                            continue;
+                        if (viewport.top()..viewport.bottom()).contains(&row.center().y) {
+                            visible_markers.push((row, x, marker));
                         }
+                    }
+                }
+                visible_markers.sort_by_key(|(row, x, _)| (row.top(), *x));
+                visible_markers
+                    .into_iter()
+                    .map(|(row, x, marker)| {
                         let mut control = render(marker);
                         control.prepaint_as_root(
                             point(x, row.top()),
@@ -146,10 +156,9 @@ impl ContinuousDiff {
                             window,
                             cx,
                         );
-                        controls.push(control);
-                    }
-                }
-                controls
+                        control
+                    })
+                    .collect::<Vec<_>>()
             },
             |_, controls, window, cx| {
                 for mut control in controls {
@@ -220,6 +229,7 @@ impl Render for ContinuousDiff {
                 self.document.clone(),
                 self.panes[0].editor().clone(),
                 self.panes[1].editor().clone(),
+                self.has_block_controls,
             ))
             .child(panel(DiffSide::Modified));
         interaction::bind(body, cx)

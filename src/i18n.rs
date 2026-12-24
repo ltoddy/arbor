@@ -307,7 +307,6 @@ messages! {
     partial_unavailable(error): ("部分操作不可用：{error}", "Partial changes unavailable: {error}"),
     stage_block: ("暂存这个变更块", "Stage this change block"),
     unstage_block: ("取消暂存这个变更块", "Unstage this change block"),
-    this_block: ("这个变更块", "This change block"),
     unified_diff: ("单栏", "Unified"),
     split_diff: ("左右对照", "Side by side"),
     stage_file: ("暂存文件", "Stage file"),

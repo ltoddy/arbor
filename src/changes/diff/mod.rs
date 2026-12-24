@@ -36,13 +36,13 @@ impl DiffTarget {
 
 #[derive(Clone, Debug)]
 pub enum DiffViewEvent {
-    Changed,
+    IndexChanged { root: PathBuf, path: PathBuf, group: ChangeGroup },
     FileIndexRequested { path: PathBuf, group: ChangeGroup },
 }
 
 impl DiffViewEvent {
-    pub fn changed() -> Self {
-        Self::Changed
+    pub fn index_changed(root: PathBuf, path: PathBuf, group: ChangeGroup) -> Self {
+        Self::IndexChanged { root, path, group }
     }
 
     pub fn file_index_requested(path: PathBuf, group: ChangeGroup) -> Self {
@@ -181,8 +181,14 @@ impl DiffView {
                 .map(Arc::new),
             _ => None,
         };
+        let has_block_controls = !self.read_only()
+            && self
+                .model
+                .as_ref()
+                .is_some_and(|model| model.partial_error().is_none() && !model.blocks().is_empty());
         self.continuous = document.zip(files.first()).map(|(document, file)| {
-            let split = cx.new(|cx| ContinuousDiff::new(document, file, window, cx));
+            let split =
+                cx.new(|cx| ContinuousDiff::new(document, file, has_block_controls, window, cx));
             let subscription = cx.subscribe(
                 &split,
                 |this, _origin, selection: &Option<ContinuousSelection>, cx| {

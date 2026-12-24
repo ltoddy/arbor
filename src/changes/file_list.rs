@@ -58,9 +58,15 @@ impl FileList {
         }
     }
 
-    pub fn index_for_path(&self, path: impl AsRef<Path>) -> Option<IndexPath> {
-        let path = path.as_ref();
-        (0..2).find_map(|section| self.index_for_path_in_section(path, section))
+    pub fn neighbor_after_removal(&self, file: &FileChange) -> Option<IndexPath> {
+        let section = usize::from(file.group() == ChangeGroup::Unstaged);
+        let files = self.section(section);
+        let row = files.partition_point(|candidate| candidate.path() < file.path());
+        match files.get(row) {
+            Some(candidate) if candidate.path() == file.path() => None,
+            Some(_) => Some(IndexPath::new(row).section(section)),
+            None => row.checked_sub(1).map(|row| IndexPath::new(row).section(section)),
+        }
     }
 
     fn index_for_path_in_section(

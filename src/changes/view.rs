@@ -73,7 +73,7 @@ pub struct ChangesView {
     index_task: Option<Task<()>>,
     repository_error: Option<String>,
     patch_status: PatchStatus,
-    advance_after_index: Option<PathBuf>,
+    advance_after_index: Option<FileChange>,
 }
 
 struct RepositoryRead {
@@ -98,7 +98,25 @@ impl ChangesView {
         let diff_view = cx.new(|cx| DiffView::new(diff.clone(), window, cx));
         let diff_subscription =
             cx.subscribe_in(&diff_view, window, |this, _, event, window, cx| match event {
-                DiffViewEvent::Changed => this.refresh(window, cx),
+                DiffViewEvent::IndexChanged { root, path, group } => {
+                    if let Some(repository) = &this.repository
+                        && repository.root() == root.as_path()
+                    {
+                        if *group == ChangeGroup::Unstaged
+                            && this.historical_diff.is_none()
+                            && let Some(file) = &this.selected
+                            && file.path() == path.as_path()
+                            && file.group() == *group
+                        {
+                            this.advance_after_index = Some(file.clone());
+                        }
+                        if this.repository_read.as_ref().is_some_and(|read| read.automatic) {
+                            this.load_repository(root.clone(), window, cx);
+                        } else {
+                            this.refresh(window, cx);
+                        }
+                    }
+                },
                 DiffViewEvent::FileIndexRequested { path, group, .. } => {
                     let file = this
                         .repository
@@ -228,7 +246,7 @@ impl ChangesView {
             ChangeGroup::Staged => ChangeGroup::Unstaged,
             ChangeGroup::Unstaged => ChangeGroup::Staged,
         };
-        self.advance_after_index = advance.then(|| next_in_group(repository, file)).flatten();
+        self.advance_after_index = advance.then(|| file.clone());
         let root = repository.root().to_owned();
         let file = file.clone();
         let command = cx.background_spawn(async move {
@@ -345,7 +363,10 @@ impl ChangesView {
                         this.install_repository(repository, changes.as_ref(), window, cx);
                     },
                     Err(_) if automatic => {},
-                    Err(error) => this.show_repository_error(error, window, cx),
+                    Err(error) => {
+                        this.advance_after_index = None;
+                        this.show_repository_error(error, window, cx);
+                    },
                 }
                 this.notify_workspace_changed(cx);
             });
@@ -468,10 +489,11 @@ impl ChangesView {
         });
         let delegate = FileList::new(Rc::clone(&repository), cx.weak_entity());
         let previous = if same_repository { self.selected.as_ref() } else { None };
-        let advance_path = self.advance_after_index.take();
-        let index = advance_path
-            .as_ref()
-            .and_then(|path| delegate.index_for_path(path))
+        let index = self
+            .advance_after_index
+            .take()
+            .filter(|file| same_worktree_file(previous, Some(file)))
+            .and_then(|file| delegate.neighbor_after_removal(&file))
             .or_else(|| delegate.initial_selection(previous));
         let selected = index.and_then(|ix| delegate.file(ix)).cloned();
         self.files.update(cx, |list, cx| {
@@ -490,6 +512,7 @@ impl ChangesView {
         if self.historical_diff.is_none() && self.selected.as_ref() == Some(&file) {
             return;
         }
+        self.advance_after_index = None;
         self.historical_diff = None;
         self.selected = Some(file);
         self.patch_status = PatchStatus::loading();
@@ -514,6 +537,7 @@ impl ChangesView {
     ) {
         let Some(repository) = &self.repository else { return };
         let root = repository.root().to_owned();
+        self.advance_after_index = None;
         self.historical_diff = Some((id, file.clone()));
         self.patch_status = PatchStatus::loading();
         let read = cx.background_spawn(async move {
@@ -773,19 +797,6 @@ fn same_worktree_file(previous: Option<&FileChange>, next: Option<&FileChange>) 
     previous.zip(next).is_some_and(|(previous, next)| {
         previous.path() == next.path() && previous.group() == next.group()
     })
-}
-
-fn next_in_group(repository: &RepositorySnapshot, file: &FileChange) -> Option<PathBuf> {
-    let mut group =
-        repository.changes().iter().filter(|candidate| candidate.group() == file.group());
-    let mut previous = None;
-    while let Some(candidate) = group.next() {
-        if candidate.path() == file.path() {
-            return group.next().or(previous).map(|file| file.path().to_path_buf());
-        }
-        previous = Some(candidate);
-    }
-    None
 }
 
 impl Render for ChangesView {

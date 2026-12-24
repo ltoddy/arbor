@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 
 use crate::changes::view::ChangesView;
-use crate::repository::{WatchChanges, Worktree};
+use crate::repository::{ChangeGroup, WatchChanges, Worktree};
 
 async fn open_changes_from_snapshot(
     root: &Path,
@@ -169,6 +169,213 @@ async fn one_sided_diffs_do_not_change_the_display_preference(cx: &mut TestAppCo
         assert_eq!(view.read(cx).diff.read(cx).mode(), DiffMode::Unified, "restore the choice");
     })
     .expect("verify the display preference survives file navigation");
+}
+
+#[test]
+fn split_diff_paints_block_arrows_with_the_default_assets() {
+    use std::sync::Arc;
+
+    use gpui_kit::component::diff::{DiffFile, DiffState};
+    use gpui_kit::{HeadlessAppContext, platform, size};
+
+    use crate::changes::diff::{DiffTarget, DiffView};
+    use crate::repository::{ChangeGroup, DiffBundle};
+
+    let mut cx = HeadlessAppContext::with_asset_source(
+        platform::current_text_system(),
+        Arc::new(gpui_kit::assets::Assets),
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::theme::install(cx);
+    });
+    let patch = "diff --git a/file.txt b/file.txt\n--- a/file.txt\n+++ b/file.txt\n@@ -1,2 +1,2 @@\n-before\n+after\n keep\n";
+    for (group, mode) in
+        [(ChangeGroup::Unstaged, ThemeMode::Light), (ChangeGroup::Staged, ThemeMode::Dark)]
+    {
+        cx.update(|cx| Theme::change(mode, None, cx));
+        let handle = cx
+            .open_window(size(px(640.), px(360.)), |window, cx| {
+                let state = cx.new(|cx| DiffState::new([], cx).with_mode(DiffMode::Split));
+                cx.new(|cx| {
+                    let mut view = DiffView::new(state, window, cx);
+                    view.load(
+                        Default::default(),
+                        DiffBundle::new(
+                            DiffFile::parse(patch).expect("parse fixture patch"),
+                            patch.to_owned(),
+                            patch.to_owned(),
+                            None,
+                        ),
+                        DiffTarget::new("file.txt".into(), Some(group)),
+                        false,
+                        window,
+                        cx,
+                    );
+                    view
+                })
+            })
+            .expect("open split Diff for rendering");
+        cx.update_window(handle.into(), |_, window, cx| {
+            for _ in 0..3 {
+                window.render_frame(cx);
+            }
+            let button = window.find(("diff-apply", 0usize)).bounds().scale(window.scale_factor());
+            assert!(
+                window.painted_scene().monochrome_sprites.iter().any(|sprite| {
+                    sprite.color.a > 0.
+                        && button.contains(&sprite.bounds.center())
+                        && sprite.content_mask.bounds.contains(&sprite.bounds.center())
+                }),
+                "the {group:?} button must paint its chevron, not just a hit target"
+            );
+            assert!(
+                !window.painted_quads().iter().any(|quad| {
+                    quad.bounds == button
+                        && (quad.background.as_solid().is_some_and(|color| color.a > 0.)
+                            || quad.border_color.a > 0. && quad.border_widths != Default::default())
+                }),
+                "the {group:?} button should not paint a box at rest"
+            );
+        })
+        .expect("inspect the painted block arrow");
+    }
+}
+
+#[gpui_kit::test]
+async fn split_diff_stages_and_unstages_only_the_clicked_block(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("create temporary worktree");
+    let root = directory.path().canonicalize().expect("resolve fixture worktree");
+    let repo = Repository::init(&root).expect("initialize worktree");
+    let path = Path::new("file.txt");
+    let original = "before\nkeep one\nremove me\nkeep two\n";
+    let modified = "after\nkeep one\nkeep two\n";
+    let next_path = Path::new("next.txt");
+    fs::write(root.join(path), original).expect("write original file");
+    fs::write(root.join(next_path), "next before\n").expect("write next file");
+    let mut index = repo.index().expect("open index");
+    index.add_path(path).expect("stage original file");
+    index.add_path(next_path).expect("stage next original file");
+    index.write().expect("write index");
+    let tree = repo.find_tree(index.write_tree().expect("write tree")).expect("read tree");
+    let author = Signature::now("Arbor Test", "arbor@example.invalid").expect("create signature");
+    repo.commit(Some("HEAD"), &author, &author, "Initial version", &tree, &[])
+        .expect("commit fixture");
+    fs::write(root.join(path), modified).expect("write both changes");
+    fs::write(root.join(next_path), "next staged\n").expect("write staged change for next file");
+    index.add_path(next_path).expect("stage part of next file");
+    index.write().expect("write part of next file to the index");
+    fs::write(root.join(next_path), "next unstaged\n")
+        .expect("write unstaged change for next file");
+
+    let (handle, view) = open_changes_from_snapshot(&root, cx).await;
+    cx.wait_for(handle, Duration::from_secs(2), |_, cx| view.read(cx).patch_status.is_ready())
+        .await;
+    cx.update_window(handle, |_, window, cx| window.click("next-file", cx))
+        .expect("open file.txt from the unstaged group");
+    cx.wait_for(handle, Duration::from_secs(2), |_, cx| view.read(cx).patch_status.is_ready())
+        .await;
+    cx.update_window(handle, |_, window, cx| {
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
+        let buttons = window.find_all_by_label(crate::i18n::stage_block());
+        assert_eq!(buttons.len(), 2, "one stage button per visible change block");
+        assert!(window.find_all_by_label(crate::i18n::unstage_block()).is_empty());
+        for button in &buttons {
+            assert!(button.visible());
+            assert!(button.bounds().size.width >= window.rem_size(), "use the full action lane");
+        }
+        let replacement = window.find(("diff-apply", 0usize)).bounds();
+        let deletion = window.find(("diff-apply", 1usize)).bounds();
+        assert!(deletion.right() <= replacement.left(), "deletions use the original-side lane");
+        window.click(("diff-apply", 1usize), cx);
+    })
+    .expect("stage the second block from the split gutter");
+
+    cx.wait_for(handle, Duration::from_secs(2), |_, cx| {
+        let view = view.read(cx);
+        view.patch_status.is_ready()
+            && view.diff_view.read(cx).block_count() == 1
+            && view
+                .selected
+                .as_ref()
+                .is_some_and(|file| file.path() == path && file.group() == ChangeGroup::Unstaged)
+    })
+    .await;
+    index.read(true).expect("refresh the index");
+    let entry = index.get_path(path, 0).expect("read staged file entry");
+    let blob = repo.find_blob(entry.id).expect("read staged file contents");
+    assert_eq!(blob.content(), b"before\nkeep one\nkeep two\n");
+    assert_eq!(fs::read_to_string(root.join(path)).expect("read worktree"), modified);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("previous-file", cx);
+        window.click("previous-file", cx);
+    })
+    .expect("switch to the staged version");
+    cx.wait_for(handle, Duration::from_secs(2), |_, cx| view.read(cx).patch_status.is_ready())
+        .await;
+    cx.update_window(handle, |_, window, cx| {
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
+        assert!(window.find_all_by_label(crate::i18n::stage_block()).is_empty());
+        assert_eq!(window.find_all_by_label(crate::i18n::unstage_block()).len(), 1);
+        window.click(("diff-apply", 0usize), cx);
+    })
+    .expect("unstage from the split gutter");
+    cx.wait_for(handle, Duration::from_secs(2), |_, cx| {
+        view.read(cx).patch_status.is_ready() && view.read(cx).diff_view.read(cx).block_count() == 2
+    })
+    .await;
+    index.read(true).expect("refresh the index after unstaging");
+    let entry = index.get_path(path, 0).expect("read restored index entry");
+    assert_eq!(
+        repo.find_blob(entry.id).expect("read restored blob").content(),
+        original.as_bytes()
+    );
+    assert_eq!(fs::read_to_string(root.join(path)).expect("read worktree"), modified);
+
+    for block_index in [1usize, 0] {
+        cx.update_window(handle, |_, window, cx| {
+            for _ in 0..3 {
+                window.render_frame(cx);
+            }
+            window.click(("diff-apply", block_index), cx);
+        })
+        .expect("stage the block from the split gutter");
+        cx.wait_for(handle, Duration::from_secs(2), |_, cx| {
+            let view = view.read(cx);
+            let expected = if block_index == 0 { next_path } else { path };
+            view.patch_status.is_ready()
+                && view.diff_view.read(cx).block_count() == 1
+                && view.selected.as_ref().is_some_and(|file| {
+                    file.path() == expected && file.group() == ChangeGroup::Unstaged
+                })
+        })
+        .await;
+    }
+    cx.update_window(handle, |_, _, cx| {
+        let diff = view.read(cx).diff_view.read(cx);
+        assert_eq!(diff.continuous_text(DiffSide::Original, cx).as_deref(), Some("next staged\n"));
+        assert_eq!(
+            diff.continuous_text(DiffSide::Modified, cx).as_deref(),
+            Some("next unstaged\n")
+        );
+    })
+    .expect("verify the next file shows its unstaged diff");
+    index.read(true).expect("refresh the index after staging the final block");
+    let entry = index.get_path(path, 0).expect("read fully staged file entry");
+    assert_eq!(
+        repo.find_blob(entry.id).expect("read fully staged blob").content(),
+        modified.as_bytes()
+    );
+    let entry = index.get_path(next_path, 0).expect("read the next file's index entry");
+    assert_eq!(
+        repo.find_blob(entry.id).expect("read the next file's staged blob").content(),
+        b"next staged\n"
+    );
 }
 
 #[gpui_kit::test]

@@ -14,6 +14,7 @@ pub fn connector(
     document: Arc<ContinuousDocument>,
     original: Entity<EditorState>,
     modified: Entity<EditorState>,
+    has_block_controls: bool,
 ) -> impl IntoElement {
     canvas(
         |_, _, _| (),
@@ -55,7 +56,7 @@ pub fn connector(
             });
         },
     )
-    .w_4()
+    .w(if has_block_controls { gpui_kit::rems(2.5) } else { gpui_kit::rems(1.) })
     .flex_shrink_0()
     .h_full()
 }

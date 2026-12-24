@@ -150,8 +150,9 @@ impl DiffView {
         let Some(patch_scope) = self.scope_patch(scope) else {
             return;
         };
+        let root = self.root.clone();
         let request = DiffRequest::new(
-            self.root.clone(),
+            root.clone(),
             target.path.clone(),
             group,
             self.patch.clone(),
@@ -166,7 +167,8 @@ impl DiffView {
                 this.write_task = None;
                 match result {
                     Ok(()) => {
-                        cx.emit(DiffViewEvent::changed());
+                        cx.emit(DiffViewEvent::index_changed(root, target.path, group));
+                        cx.notify();
                     },
                     Err(error) => {
                         this.tool_error = Some(error.to_string());

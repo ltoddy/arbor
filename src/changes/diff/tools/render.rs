@@ -1,8 +1,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants as _};
 use gpui_kit::component::diff::{
     Diff, DiffChangeIndicator, DiffGutterMarker, DiffHoverHighlight, DiffHunkSeparator,
     DiffLinePosition, DiffSide,
@@ -10,10 +9,10 @@ use gpui_kit::component::diff::{
 use gpui_kit::component::menu::{
     ContextMenuExt, DropdownMenu as _, PopupMenuItem, ShowContextMenu,
 };
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _};
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, Entity, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement as _, Styled as _, div, relative,
+    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement as _, Styled as _, div,
 };
 
 use crate::changes::diff::DiffView;
@@ -24,9 +23,6 @@ use crate::{i18n, settings};
 
 impl DiffView {
     fn change_markers(&self, cx: &App) -> Vec<DiffGutterMarker> {
-        let Some(group) = self.target.as_ref().and_then(|target| target.group) else {
-            return Vec::new();
-        };
         let Some(model) = self.model.as_ref().filter(|model| model.partial_error().is_none())
         else {
             return Vec::new();
@@ -35,26 +31,52 @@ impl DiffView {
             return Vec::new();
         };
         let path = file.path().clone();
-        let apply_label = action_label(index_action(group));
         let mut markers = Vec::new();
         for block in model.blocks() {
             let Some((side, line)) = preferred_line(block.modified(), block.original()) else {
                 continue;
             };
             let position = DiffLinePosition::new(path.clone(), side, line as usize);
-            markers.push(
-                DiffGutterMarker::new(("diff-apply", block.index()), position)
-                    .with_label(apply_label),
-            );
+            markers.push(DiffGutterMarker::new(("diff-apply", block.index()), position));
         }
         markers
     }
 
-    fn render_unified(&self, marker_snapshot: ToolSnapshot, cx: &Context<Self>) -> AnyElement {
-        let view = cx.weak_entity();
-        let click_view = view.clone();
+    fn block_controls(
+        &self,
+        snapshot: ToolSnapshot,
+        cx: &Context<Self>,
+    ) -> Option<(Vec<DiffGutterMarker>, impl Fn(&DiffGutterMarker) -> Button + 'static + use<>)>
+    {
+        let action = index_action(self.target.as_ref()?.group?);
         let markers = self.change_markers(cx);
-        let marked = !markers.is_empty();
+        if markers.is_empty() {
+            return None;
+        }
+        let view = cx.weak_entity();
+        let busy = self.writes_busy();
+        let render = move |marker: &DiffGutterMarker| {
+            let position = marker.position().clone();
+            let snapshot = snapshot.clone();
+            let view = view.clone();
+            let label = action_label(action);
+            Button::new(marker.id().clone())
+                .xsmall()
+                .icon(action_icon(action))
+                .accessibility_label(label)
+                .tooltip(label)
+                .disabled(busy)
+                .on_click(move |_, window, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.apply_marker_action(&snapshot, position.clone(), action, window, cx);
+                    });
+                })
+        };
+        Some((markers, render))
+    }
+
+    fn render_unified(&self, snapshot: ToolSnapshot, cx: &Context<Self>) -> AnyElement {
+        let view = cx.weak_entity();
         let text_patch = self
             .state
             .read(cx)
@@ -67,47 +89,16 @@ impl DiffView {
             .hunk_separator(DiffHunkSeparator::LineInfo)
             .change_indicator(DiffChangeIndicator::Bars)
             .hover_highlight(DiffHoverHighlight::LineNumber)
-            .gutter_markers(markers)
             .decorations(self.line_decorations(cx))
             .on_line_click(move |position, _, _, cx| {
                 let _ = view.update(cx, |this, cx| {
                     this.set_location(position.clone(), cx);
                 });
             });
-        if marked {
-            diff = diff.render_gutter_marker(move |marker, _, cx| {
-                let Some(view) = click_view.upgrade() else {
-                    return div().into_any_element();
-                };
-                let position = marker.position().clone();
-                let this = view.read(cx);
-                let id = marker.id().clone();
-                if let Some((_, action)) = this.marker_action(&marker_snapshot, &position) {
-                    block_arrow(id, action_icon(action), action_label(action))
-                        .disabled(this.writes_busy())
-                        .on_click({
-                            let snapshot = marker_snapshot.clone();
-                            move |_, window, cx| {
-                                view.update(cx, |this, cx| {
-                                    this.apply_marker_action(
-                                        &snapshot,
-                                        position.clone(),
-                                        action,
-                                        window,
-                                        cx,
-                                    );
-                                });
-                            }
-                        })
-                        .into_any_element()
-                } else {
-                    let icon = match position.side() {
-                        DiffSide::Original => IconName::ChevronsRight,
-                        DiffSide::Modified => IconName::ChevronsLeft,
-                    };
-                    block_arrow(id, icon, i18n::this_block()).disabled(true).into_any_element()
-                }
-            });
+        if let Some((markers, render)) = self.block_controls(snapshot, cx) {
+            diff = diff
+                .gutter_markers(markers)
+                .render_gutter_marker(move |marker, _, _| render(marker).ghost());
         }
         diff.size_full().into_any_element()
     }
@@ -120,42 +111,14 @@ impl DiffView {
         let pending = Rc::new(Cell::new(None));
         let surface = if let Some(split) = self.split_entity() {
             let split = split.clone();
-            let apply_view = view.clone();
-            let apply_snapshot = snapshot.clone();
-            let available = self.target.as_ref().and_then(|target| target.group).map(index_action);
-            let busy = self.writes_busy();
-            let controls = split.read(cx).gutter_controls(self.change_markers(cx), move |marker| {
-                let arrow = |id: &'static str, action| {
-                    let enabled = !busy && Some(action) == available;
-                    block_arrow(id, action_icon(action), action_label(action))
-                        .w(relative(0.5))
-                        .h_full()
-                        .tab_stop(enabled)
-                        .disabled(!enabled)
-                        .on_click({
-                            let view = apply_view.clone();
-                            let snapshot = apply_snapshot.clone();
-                            let position = marker.position().clone();
-                            move |_, window, cx| {
-                                let _ = view.update(cx, |this, cx| {
-                                    this.apply_marker_action(
-                                        &snapshot,
-                                        position.clone(),
-                                        action,
-                                        window,
-                                        cx,
-                                    );
-                                });
-                            }
-                        })
-                };
-                div()
-                    .id(marker.id().clone())
-                    .flex()
-                    .size_full()
-                    .child(arrow("stage-block", DiffAction::stage()))
-                    .child(arrow("unstage-block", DiffAction::unstage()))
-                    .into_any_element()
+            let controls = self.block_controls(snapshot.clone(), cx).map(|(markers, render)| {
+                split.read(cx).gutter_controls(markers, move |marker| {
+                    render(marker)
+                        .ghost()
+                        .rounded(ButtonRounded::Small)
+                        .size_full()
+                        .into_any_element()
+                })
             });
             let right = pending.clone();
             let left = pending.clone();
@@ -164,7 +127,7 @@ impl DiffView {
                 .relative()
                 .overflow_hidden()
                 .child(split.clone())
-                .child(controls)
+                .children(controls)
                 .capture_any_mouse_down(move |event, _, cx| {
                     if event.button == MouseButton::Right {
                         right.set(Some((
@@ -287,14 +250,10 @@ impl DiffView {
     }
 }
 
-fn block_arrow(id: impl Into<ElementId>, icon: IconName, label: &'static str) -> Button {
-    Button::new(id).xsmall().ghost().compact().icon(icon).accessibility_label(label).tooltip(label)
-}
-
 fn action_icon(action: DiffAction) -> IconName {
     match action {
-        DiffAction::Stage => IconName::ChevronsLeft,
-        DiffAction::Unstage => IconName::ChevronsRight,
+        DiffAction::Stage => IconName::ChevronLeft,
+        DiffAction::Unstage => IconName::ChevronRight,
     }
 }
 
