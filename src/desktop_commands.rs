@@ -3,9 +3,9 @@ use gpui_kit::{Action, App, KeyBinding, Window};
 #[cfg(target_os = "macos")]
 use gpui_kit::{Menu, MenuItem};
 
-use crate::changes::{OpenRepository, RefreshChanges, ToggleChangesSidebar, ToggleHistoryPanel};
 use crate::i18n;
 use crate::settings::OpenSettings;
+use crate::workspace::{OpenRepository, RefreshChanges, ToggleChangesSidebar, ToggleHistoryPanel};
 
 #[cfg(target_os = "macos")]
 gpui_kit::actions!(arbor, [Quit]);
@@ -15,11 +15,6 @@ impl Quit {
     fn new() -> Self {
         Self
     }
-}
-
-trait CommandBinding {
-    fn binding(&self) -> KeyBinding;
-    fn shortcut(&self, window: &Window) -> Option<(&'static str, Kbd)>;
 }
 
 struct Command<A> {
@@ -37,9 +32,7 @@ impl<A: Action> Command<A> {
     fn menu_item(&self) -> MenuItem {
         MenuItem::action((self.label)(), (self.action)())
     }
-}
 
-impl<A: Action> CommandBinding for Command<A> {
     fn binding(&self) -> KeyBinding {
         KeyBinding::new(self.key, (self.action)(), None)
     }
@@ -72,20 +65,18 @@ const HISTORY: Command<ToggleHistoryPanel> = Command::new(
 #[cfg(target_os = "macos")]
 const QUIT: Command<Quit> = Command::new(Quit::new, i18n::quit_arbor, "cmd-q");
 
-const COMMANDS: &[&dyn CommandBinding] = &[
-    &OPEN,
-    &REFRESH,
-    &SETTINGS,
-    &SIDEBAR,
-    &HISTORY,
-    #[cfg(target_os = "macos")]
-    &QUIT,
-];
-
 pub fn register(cx: &mut App) {
     #[cfg(target_os = "macos")]
     cx.on_action(|_: &Quit, cx| cx.quit());
-    cx.bind_keys(COMMANDS.iter().map(|command| command.binding()));
+    cx.bind_keys([
+        OPEN.binding(),
+        REFRESH.binding(),
+        SETTINGS.binding(),
+        SIDEBAR.binding(),
+        HISTORY.binding(),
+        #[cfg(target_os = "macos")]
+        QUIT.binding(),
+    ]);
 }
 
 #[cfg(target_os = "macos")]
@@ -101,5 +92,15 @@ pub fn rebuild_menus(cx: &App) {
 pub fn rebuild_menus(_: &App) {}
 
 pub fn shortcuts(window: &Window) -> impl Iterator<Item = (&'static str, Kbd)> {
-    COMMANDS.iter().filter_map(|command| command.shortcut(window))
+    [
+        OPEN.shortcut(window),
+        REFRESH.shortcut(window),
+        SETTINGS.shortcut(window),
+        SIDEBAR.shortcut(window),
+        HISTORY.shortcut(window),
+        #[cfg(target_os = "macos")]
+        QUIT.shortcut(window),
+    ]
+    .into_iter()
+    .flatten()
 }

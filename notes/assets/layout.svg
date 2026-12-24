@@ -59,7 +59,7 @@
   <text class="detail" x="49" y="228">已暂存</text>
   <rect x="49" y="237" width="12" height="12" rx="2" fill="#2f6fed" stroke="#2f6fed"/>
   <path d="M52 243l2.2 2.2 4-4.4" fill="none" stroke="#fff" stroke-width="1.6"/>
-  <text class="detail" x="69" y="248">mod.rs</text>
+  <text class="detail" x="69" y="248">workspace.rs</text>
   <text class="tail" x="222" y="248" text-anchor="end"><tspan class="st-m">M</tspan></text>
   <path class="rule" d="M49 260h173"/>
 
@@ -74,7 +74,7 @@
   <text class="tail" x="222" y="324" text-anchor="end"><tspan class="st-m">M</tspan></text>
 
   <rect x="49" y="337" width="12" height="12" rx="2" fill="#fff" stroke="#8fa3bd"/>
-  <text class="detail" x="69" y="348">diff_pane.rs</text>
+  <text class="detail" x="69" y="348">diff_panel.rs</text>
   <text class="tail" x="222" y="348" text-anchor="end"><tspan class="st-m">M</tspan></text>
 
   <path d="M49 372h173M49 392h150M49 412h160" stroke="#e6ecf4" stroke-width="3" stroke-linecap="round"/>
@@ -93,7 +93,7 @@
   <text class="label" x="598" y="278" text-anchor="middle">Diff 正文</text>
   <path d="M284 292h120M284 304h180M284 316h150" stroke="#e3eaf3" stroke-width="3" stroke-linecap="round"/>
 
-  <text class="detail" x="272" y="345">更改 · src/changes/view/diff_pane.rs</text>
+  <text class="detail" x="272" y="345">更改 · src/workspace/diff_panel.rs</text>
   <text class="caption" x="924" y="345" text-anchor="end">已选 0 个变更行 · …</text>
 
   <!-- 历史面板 -->

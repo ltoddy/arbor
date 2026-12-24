@@ -1,35 +1,18 @@
-mod changes;
 mod desktop_commands;
-mod frame_rate_indicator;
 mod i18n;
 mod repository;
 mod settings;
 mod theme;
+mod window;
+mod workspace;
 
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use gpui_kit::{
-    App, AppContext as _, QuitMode, TaskExt as _, TitlebarOptions, WindowBounds, WindowOptions, px,
-    size,
-};
+use gpui_kit::QuitMode;
 
-use crate::changes::ChangesView;
-use crate::frame_rate_indicator::FrameRateIndicator;
 use crate::repository::check_worktree;
-
-fn new_window_options(cx: &App) -> WindowOptions {
-    WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, size(px(1120.), px(720.)), cx)),
-        window_min_size: Some(size(px(760.), px(420.))),
-        titlebar: Some(TitlebarOptions {
-            title: Some(FrameRateIndicator::INITIAL_TITLE.into()),
-            ..Default::default()
-        }),
-        ..Default::default()
-    }
-}
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
@@ -61,11 +44,7 @@ fn main() -> ExitCode {
             };
             desktop_commands::register(cx);
             desktop_commands::rebuild_menus(cx);
-            gpui_kit::open_window(new_window_options(cx), cx, move |window, cx| {
-                FrameRateIndicator::new(window).start(window, cx);
-                cx.new(|cx| ChangesView::new(path, window, cx))
-            })
-            .detach_and_log_err(cx);
+            window::open(path, cx);
         });
     ExitCode::SUCCESS
 }

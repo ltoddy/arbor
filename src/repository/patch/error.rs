@@ -1,0 +1,255 @@
+use thiserror::Error;
+
+use crate::i18n;
+
+pub type Result<T> = std::result::Result<T, PatchError>;
+
+#[derive(Debug, Error)]
+pub enum PatchError {
+    #[error("{}", i18n::patch_line_number())]
+    InvalidLineNumber,
+    #[error("{}", i18n::patch_empty())]
+    PatchIsEmpty,
+    #[error("{}", i18n::single_file_patch())]
+    MultipleFiles,
+    #[error("{}", i18n::duplicate_eof())]
+    DuplicateEofMarker,
+    #[error("{}", i18n::unsupported_patch_body())]
+    UnsupportedPatchBody,
+    #[error("{}", i18n::unterminated_patch_line())]
+    PatchBodyLineIsNotTerminated,
+    #[error("{}", i18n::hunk_count_mismatch())]
+    HunkCountMismatch,
+    #[error("{}", i18n::empty_selection())]
+    EmptySelection,
+    #[error("{}", i18n::selection_outside())]
+    SelectionIsOutsideThePatch,
+    #[error("{}", i18n::no_changed_lines())]
+    NoChangedLines,
+    #[error("{}", i18n::original_eof_conflict())]
+    OriginalEofConflict,
+    #[error("{}", i18n::modified_eof_conflict())]
+    ModifiedEofConflict,
+    #[error("{}", i18n::partial_hunk_coordinates())]
+    InvalidPartialHunkCoordinates,
+    #[error("{}", i18n::path_quoting())]
+    UnsupportedPathQuoting,
+    #[error("{}", i18n::selection_anchor())]
+    SelectionAnchorIsOutsideThePatch,
+    #[error("{}", i18n::selection_head())]
+    SelectionHeadIsOutsideThePatch,
+    #[error("{}", i18n::orphan_eof())]
+    OrphanEofMarker,
+    #[error("{}", i18n::empty_patch_line())]
+    EmptyPatchLine,
+    #[error("{}", i18n::original_overflow())]
+    OriginalCoordinateOverflow,
+    #[error("{}", i18n::modified_overflow())]
+    ModifiedCoordinateOverflow,
+    #[error("{}", i18n::missing_hunk())]
+    MissingHunk,
+    #[error("{}", i18n::no_source_lines())]
+    PatchHasNoSourceLines,
+    #[error("{}", i18n::missing_git_header())]
+    MissingGitHeader,
+    #[error("{}", i18n::missing_original_path())]
+    MissingOriginalPath,
+    #[error("{}", i18n::missing_modified_path())]
+    MissingModifiedPath,
+    #[error("{}", i18n::invalid_original_path())]
+    InvalidOriginalPath,
+    #[error("{}", i18n::invalid_modified_path())]
+    InvalidModifiedPath,
+    #[error("{}", i18n::invalid_hunk_header())]
+    InvalidHunkHeader,
+    #[error("{}", i18n::invalid_hunk_coordinates())]
+    InvalidHunkCoordinates,
+    #[error("{}", i18n::invalid_hunk_label())]
+    InvalidHunkLabel,
+    #[error("{operation}")]
+    Git { operation: String, source: git2::Error },
+    #[error("{}", i18n::invalid_coordinate(value))]
+    Coordinate { value: String, source: std::num::ParseIntError },
+    #[error(transparent)]
+    Partial { source: PartialPatchError },
+}
+
+impl PatchError {
+    pub fn invalid_line_number() -> Self {
+        Self::InvalidLineNumber
+    }
+
+    pub fn patch_is_empty() -> Self {
+        Self::PatchIsEmpty
+    }
+
+    pub fn multiple_files() -> Self {
+        Self::MultipleFiles
+    }
+
+    pub fn duplicate_eof_marker() -> Self {
+        Self::DuplicateEofMarker
+    }
+
+    pub fn unsupported_patch_body() -> Self {
+        Self::UnsupportedPatchBody
+    }
+
+    pub fn patch_body_line_is_not_terminated() -> Self {
+        Self::PatchBodyLineIsNotTerminated
+    }
+
+    pub fn hunk_count_mismatch() -> Self {
+        Self::HunkCountMismatch
+    }
+
+    pub fn empty_selection() -> Self {
+        Self::EmptySelection
+    }
+
+    pub fn selection_is_outside_the_patch() -> Self {
+        Self::SelectionIsOutsideThePatch
+    }
+
+    pub fn no_changed_lines() -> Self {
+        Self::NoChangedLines
+    }
+
+    pub fn original_eof_conflict() -> Self {
+        Self::OriginalEofConflict
+    }
+
+    pub fn modified_eof_conflict() -> Self {
+        Self::ModifiedEofConflict
+    }
+
+    pub fn invalid_partial_hunk_coordinates() -> Self {
+        Self::InvalidPartialHunkCoordinates
+    }
+
+    pub fn unsupported_path_quoting() -> Self {
+        Self::UnsupportedPathQuoting
+    }
+
+    pub fn selection_anchor_is_outside_the_patch() -> Self {
+        Self::SelectionAnchorIsOutsideThePatch
+    }
+
+    pub fn selection_head_is_outside_the_patch() -> Self {
+        Self::SelectionHeadIsOutsideThePatch
+    }
+
+    pub fn orphan_eof_marker() -> Self {
+        Self::OrphanEofMarker
+    }
+
+    pub fn empty_patch_line() -> Self {
+        Self::EmptyPatchLine
+    }
+
+    pub fn original_coordinate_overflow() -> Self {
+        Self::OriginalCoordinateOverflow
+    }
+
+    pub fn modified_coordinate_overflow() -> Self {
+        Self::ModifiedCoordinateOverflow
+    }
+
+    pub fn missing_hunk() -> Self {
+        Self::MissingHunk
+    }
+
+    pub fn patch_has_no_source_lines() -> Self {
+        Self::PatchHasNoSourceLines
+    }
+
+    pub fn missing_git_header() -> Self {
+        Self::MissingGitHeader
+    }
+
+    pub fn missing_original_path() -> Self {
+        Self::MissingOriginalPath
+    }
+
+    pub fn missing_modified_path() -> Self {
+        Self::MissingModifiedPath
+    }
+
+    pub fn invalid_original_path() -> Self {
+        Self::InvalidOriginalPath
+    }
+
+    pub fn invalid_modified_path() -> Self {
+        Self::InvalidModifiedPath
+    }
+
+    pub fn invalid_hunk_header() -> Self {
+        Self::InvalidHunkHeader
+    }
+
+    pub fn invalid_hunk_coordinates() -> Self {
+        Self::InvalidHunkCoordinates
+    }
+
+    pub fn invalid_hunk_label() -> Self {
+        Self::InvalidHunkLabel
+    }
+
+    pub fn git(operation: impl Into<String>, source: git2::Error) -> Self {
+        Self::Git { operation: operation.into(), source }
+    }
+
+    pub fn coordinate(value: impl Into<String>, source: std::num::ParseIntError) -> Self {
+        Self::Coordinate { value: value.into(), source }
+    }
+
+    pub fn partial(source: PartialPatchError) -> Self {
+        Self::Partial { source }
+    }
+}
+
+#[derive(Clone, Debug, Error)]
+#[error("{}", self.message())]
+pub enum PartialPatchError {
+    Binary,
+    Delta,
+    FileMode,
+    Metadata,
+    NoTextHunks,
+}
+
+impl PartialPatchError {
+    pub fn binary() -> Self {
+        Self::Binary
+    }
+
+    pub fn delta() -> Self {
+        Self::Delta
+    }
+
+    pub fn file_mode() -> Self {
+        Self::FileMode
+    }
+
+    pub fn metadata() -> Self {
+        Self::Metadata
+    }
+
+    pub fn no_text_hunks() -> Self {
+        Self::NoTextHunks
+    }
+
+    pub fn label(&self) -> String {
+        self.message().to_owned()
+    }
+
+    fn message(&self) -> &'static str {
+        match self {
+            Self::Binary => i18n::partial_binary(),
+            Self::Delta => i18n::partial_delta(),
+            Self::FileMode => i18n::partial_file_mode(),
+            Self::Metadata => i18n::partial_metadata(),
+            Self::NoTextHunks => i18n::no_text_hunks(),
+        }
+    }
+}

@@ -8,15 +8,15 @@ use git2::{
 use gpui_kit::component::diff::DiffParseError;
 use thiserror::Error;
 
-mod changes;
 mod diff_bundle;
 mod history;
-mod watch;
+mod snapshot;
+mod watcher;
 
-pub use self::changes::{ChangeGroup, FileChange, RepositorySnapshot};
 pub use self::diff_bundle::{DISPLAY_CONTEXT_LINES, DiffBundle};
 pub use self::history::{CommitDetails, CommitEntry, CommitFile, History, RefEntry, WorktreeEntry};
-pub use self::watch::{RepositoryWatch, WatchChanges};
+pub use self::snapshot::{ChangeGroup, FileChange, RepositorySnapshot};
+pub use self::watcher::{RepositoryWatch, WatchChanges};
 
 const PATCH_CONTEXT_LINES: u32 = 3;
 

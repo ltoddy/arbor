@@ -65,14 +65,6 @@ impl DiffBundle {
         &self.files
     }
 
-    pub fn display_patch(&self) -> &str {
-        &self.display_patch
-    }
-
-    pub fn operation_patch(&self) -> &str {
-        &self.operation_patch
-    }
-
     pub fn fingerprint(&self) -> Option<u64> {
         self.fingerprint
     }

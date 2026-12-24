@@ -56,20 +56,38 @@ pub struct Preferences {
 
 impl Default for Preferences {
     fn default() -> Self {
-        Self {
-            appearance: Appearance::default(),
-            language: Language::default(),
-            interface_font: None,
-            interface_font_size: DEFAULT_INTERFACE_SIZE,
-            diff_font: None,
-            diff_font_size: DEFAULT_DIFF_SIZE,
-            wrap_diff_lines: false,
-            last_repository: None,
-        }
+        Self::new(
+            Appearance::default(),
+            Language::default(),
+            (None, DEFAULT_INTERFACE_SIZE),
+            (None, DEFAULT_DIFF_SIZE),
+            false,
+            None,
+        )
     }
 }
 
 impl Preferences {
+    pub fn new(
+        appearance: Appearance,
+        language: Language,
+        (interface_font, interface_font_size): (Option<String>, u8),
+        (diff_font, diff_font_size): (Option<String>, u8),
+        wrap_diff_lines: bool,
+        last_repository: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            appearance,
+            language,
+            interface_font,
+            interface_font_size,
+            diff_font,
+            diff_font_size,
+            wrap_diff_lines,
+            last_repository,
+        }
+    }
+
     pub fn appearance(&self) -> Appearance {
         self.appearance
     }
@@ -100,28 +118,6 @@ impl Preferences {
 
     pub fn last_repository(&self) -> Option<&Path> {
         self.last_repository.as_deref()
-    }
-
-    pub fn set_appearance(&mut self, appearance: Appearance) {
-        self.appearance = appearance;
-    }
-
-    pub fn set_language(&mut self, language: Language) {
-        self.language = language;
-    }
-
-    pub fn set_interface_font(&mut self, family: Option<String>, size: u8) {
-        self.interface_font = family;
-        self.interface_font_size = size;
-    }
-
-    pub fn set_diff_font(&mut self, family: Option<String>, size: u8) {
-        self.diff_font = family;
-        self.diff_font_size = size;
-    }
-
-    pub fn set_wrap_diff_lines(&mut self, wrap_diff_lines: bool) {
-        self.wrap_diff_lines = wrap_diff_lines;
     }
 
     pub fn set_last_repository(&mut self, last_repository: Option<PathBuf>) {
