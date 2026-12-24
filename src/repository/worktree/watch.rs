@@ -14,6 +14,9 @@ use notify::{
 
 use crate::repository::worktree::{ChangeGroup, FileChange, Worktree};
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Debug, Default)]
 pub struct WatchChanges {
     paths: HashSet<PathBuf>,

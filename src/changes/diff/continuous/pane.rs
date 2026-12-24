@@ -19,6 +19,9 @@ use gpui_kit::{
 use crate::changes::diff::continuous::document::ContinuousDocument;
 use crate::changes::diff::continuous::opposite;
 
+#[cfg(test)]
+mod tests;
+
 pub struct Pane {
     editor: Entity<EditorState>,
     path: SharedString,

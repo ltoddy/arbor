@@ -109,3 +109,6 @@ pub fn panel_resize_handle() -> ResizeHandleRenderer {
 pub fn file_status_color(status: Delta, cx: &App) -> Hsla {
     Palette::for_mode(cx.theme().mode).file_status(status)
 }
+
+#[cfg(test)]
+mod tests;

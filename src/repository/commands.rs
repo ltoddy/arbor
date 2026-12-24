@@ -6,6 +6,8 @@ use thiserror::Error;
 
 mod discard;
 mod index;
+#[cfg(test)]
+mod tests;
 
 #[derive(Debug)]
 pub struct GitWorktree {

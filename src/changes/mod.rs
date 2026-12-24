@@ -6,6 +6,8 @@ mod file_row;
 mod history;
 mod labels;
 mod path;
+#[cfg(test)]
+mod tests;
 mod view;
 
 pub use self::actions::{OpenRepository, RefreshChanges, ToggleChangesSidebar, ToggleHistoryPanel};

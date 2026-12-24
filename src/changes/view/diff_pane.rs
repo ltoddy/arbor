@@ -21,6 +21,9 @@ use crate::changes::view::ChangesView;
 use crate::repository::{ChangeGroup, FileChange, GitWorktree};
 use crate::{i18n, theme};
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Default)]
 pub enum PatchStatus {
     #[default]

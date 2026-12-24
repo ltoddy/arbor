@@ -14,6 +14,9 @@ use crate::repository::worktree::{
     patch_line_stats, status_label,
 };
 
+#[cfg(test)]
+mod tests;
+
 const HISTORY_LIMIT: usize = 500;
 
 #[derive(Clone, Debug)]
@@ -139,15 +142,21 @@ pub struct CommitDetails {
     author: String,
     time: i64,
     files: Vec<CommitFile>,
+    line_totals: LineStats,
 }
 
 impl CommitDetails {
     fn from_commit(commit: &Commit<'_>, files: Vec<CommitFile>) -> Self {
+        let (additions, deletions) =
+            files.iter().map(CommitFile::stats).fold((0, 0), |(additions, deletions), stats| {
+                (additions + stats.additions(), deletions + stats.deletions())
+            });
         Self {
             message: String::from_utf8_lossy(commit.message_bytes()).into_owned(),
             author: commit_author(commit),
             time: commit.time().seconds(),
             files,
+            line_totals: LineStats::new(additions, deletions),
         }
     }
 
@@ -165,6 +174,10 @@ impl CommitDetails {
 
     pub fn files(&self) -> &[CommitFile] {
         &self.files
+    }
+
+    pub fn line_totals(&self) -> LineStats {
+        self.line_totals
     }
 }
 

@@ -9,3 +9,6 @@ pub fn diff_path(path: impl AsRef<Path>, previous: Option<&Path>) -> SharedStrin
         None => path.display().to_string().into(),
     }
 }
+
+#[cfg(test)]
+mod tests;

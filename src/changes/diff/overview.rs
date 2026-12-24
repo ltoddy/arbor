@@ -7,6 +7,9 @@ use gpui_kit::component::diff::DiffSide;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::{Bounds, IntoElement, Styled, canvas, fill, point, size};
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Default)]
 pub struct UnifiedOverview {
     rows: usize,

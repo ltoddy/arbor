@@ -13,6 +13,9 @@ mod discard;
 mod error;
 mod validate;
 
+#[cfg(test)]
+mod tests;
+
 pub use self::error::{GitOperationError, Result};
 use self::validate::{repository_root, validate_patch_for_write, validate_target};
 

@@ -9,11 +9,13 @@ use gpui_kit::component::diff::{DiffMode, DiffSide};
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::test::{TestAppContextExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Entity, Hsla, Role, TestAppContext, WindowOptions, point, px,
-    rgb,
+    AnyWindowHandle, AppContext as _, Entity, Hsla, Role, SharedString, TestAppContext,
+    WindowOptions, point, px, rgb,
 };
 
+use crate::changes::tests::TestWorktree;
 use crate::changes::view::ChangesView;
+use crate::i18n;
 use crate::repository::{ChangeGroup, WatchChanges, Worktree};
 
 async fn open_changes_from_snapshot(
@@ -58,8 +60,10 @@ async fn first_worktree_change_renders_the_diff(cx: &mut TestAppContext) {
     let root = directory.path().canonicalize().expect("resolve fixture worktree");
     let (handle, view) = open_changes_from_snapshot(&root, cx).await;
     cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
         assert!(view.read(cx).selected.is_none(), "the worktree should start clean");
         assert!(window.find_all_by_role(Role::Document).is_empty(), "no initial Diff");
+        assert!(window.try_find("changes-line-totals").is_none(), "no totals for a clean worktree");
     })
     .expect("verify clean workspace");
 
@@ -136,6 +140,17 @@ async fn one_sided_diffs_do_not_change_the_display_preference(cx: &mut TestAppCo
 
     let (handle, view) = open_changes_from_snapshot(&root, cx).await;
 
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let totals = window.find("changes-line-totals");
+        assert!(totals.visible(), "show line totals above the worktree file list");
+        let expected = match crate::i18n::Language::current() {
+            crate::i18n::Language::Chinese => "共新增 3 行，删除 2 行",
+            crate::i18n::Language::English => "Total lines: 3 added, 2 deleted",
+        };
+        assert_eq!(totals.label(), Some(expected), "sum staged and unstaged line changes");
+    })
+    .expect("verify the sidebar line totals");
     for contents in ["added", "untracked", "deleted"] {
         cx.wait_for(handle, Duration::from_secs(1), |_, cx| view.read(cx).patch_status.is_ready())
             .await;
@@ -169,6 +184,82 @@ async fn one_sided_diffs_do_not_change_the_display_preference(cx: &mut TestAppCo
         assert_eq!(view.read(cx).diff.read(cx).mode(), DiffMode::Unified, "restore the choice");
     })
     .expect("verify the display preference survives file navigation");
+}
+
+#[gpui_kit::test]
+async fn file_lists_open_their_own_diffs_and_only_worktree_files_can_be_staged(
+    cx: &mut TestAppContext,
+) {
+    let fixture = TestWorktree::new("main");
+    fixture.write("file.txt", b"committed\ninitial\n");
+    fixture.stage("file.txt");
+    let commit = fixture.commit(Some("HEAD"), "Initial version", &[]);
+    fixture.write("file.txt", b"working tree\n");
+    let root = fixture.worktree().root().to_owned();
+    let (handle, view) = open_changes_from_snapshot(&root, cx).await;
+    let historical_row = format!("file.txt, {}", i18n::status("Added"));
+    cx.wait_for(handle, Duration::from_secs(2), |window, cx| {
+        window.render_frame(cx);
+        window.try_find("commit-line-totals").is_some() && view.read(cx).patch_status.is_ready()
+    })
+    .await;
+
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            window.find("changes-line-totals").label(),
+            Some(i18n::line_totals(1, 2).as_str())
+        );
+        assert_eq!(
+            window.find("commit-line-totals").label(),
+            Some(i18n::line_totals(2, 0).as_str())
+        );
+        let row = window.find_by_label(&historical_row);
+        assert!(row.visible());
+        assert!(
+            window
+                .find_all_by_role(Role::CheckBox)
+                .iter()
+                .all(|element| { !element.path().starts_with(row.path()) }),
+            "the commit file row has no staging checkbox"
+        );
+        window.click("None:\"file.txt\"", cx);
+    })
+    .expect("open the read-only commit file from the history list");
+    cx.wait_for(handle, Duration::from_secs(2), |_, cx| {
+        let view = view.read(cx);
+        view.patch_status.is_ready()
+            && view
+                .historical_diff
+                .as_ref()
+                .is_some_and(|(id, file)| *id == commit && file.path() == Path::new("file.txt"))
+    })
+    .await;
+
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.try_find("diff-file-index").is_none(), "commit Diff is read-only");
+        let changes_row = format!("{}: file.txt, {}", i18n::unstaged(), i18n::status("Modified"));
+        assert!(window.find_by_label(&changes_row).visible());
+        window.click("Unstaged:\"file.txt\"", cx);
+    })
+    .expect("select the worktree file");
+    cx.wait_for(handle, Duration::from_secs(2), |_, cx| {
+        let view = view.read(cx);
+        view.historical_diff.is_none() && view.patch_status.is_ready()
+    })
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        window.click(SharedString::new_static("include:Unstaged:\"file.txt\""), cx);
+    })
+    .expect("stage the worktree file");
+    cx.wait_for(handle, Duration::from_secs(2), |_, cx| {
+        view.read(cx).selected.as_ref().is_some_and(|file| file.group() == ChangeGroup::Staged)
+    })
+    .await;
+    let mut index = fixture.repository().index().expect("open the fixture index");
+    index.read(true).expect("reload the index after staging");
+    let entry = index.get_path(Path::new("file.txt"), 0).expect("read the staged file");
+    let blob = fixture.repository().find_blob(entry.id).expect("read staged contents");
+    assert_eq!(blob.content(), b"working tree\n");
 }
 
 #[gpui_kit::test]

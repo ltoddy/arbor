@@ -14,10 +14,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Pixels, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    TestSupportExt as _, Window, div,
+    App, AppContext as _, Context, Div, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    ParentElement as _, PathPromptOptions, Pixels, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
+    div,
 };
 
 use crate::changes::actions::{
@@ -25,7 +25,7 @@ use crate::changes::actions::{
 };
 use crate::changes::commit_panel::{CommitPanel, CommitPanelEvent};
 use crate::changes::diff::{DiffChangeApplied, DiffTarget, DiffView};
-use crate::changes::file_list::FileList;
+use crate::changes::file_list::{FileList, file_list_header, file_list_note};
 use crate::changes::history::{HistoryEvent, HistoryView};
 use crate::changes::labels::branch_label;
 use crate::i18n;
@@ -89,8 +89,7 @@ impl RepositoryRead {
 
 impl ChangesView {
     pub fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let files = cx.new(|cx| ListState::new(FileList::default(), window, cx).searchable(false));
-        let _ = files.read(cx).focus_handle(cx).tab_stop(true);
+        let files = FileList::state(window, cx);
         let preferred_diff_mode = DiffMode::Split;
         let diff = cx.new(|cx| {
             DiffState::new([], cx).with_mode(preferred_diff_mode).with_context_lines(None)
@@ -663,27 +662,25 @@ impl ChangesView {
     }
 
     fn sidebar(&self, unit: Pixels, cx: &App) -> impl IntoElement + use<> {
-        let count = self.repository.as_ref().map_or(0, |repo| repo.changes().len());
+        let repository = self.repository.as_deref();
+        let count = repository.map_or(0, |repo| repo.changes().len());
         let sidebar = theme::panel(cx.theme().sidebar)
             .id("changes-sidebar")
             .test_support()
             .track_focus(&self.sidebar_focus)
             .text_color(cx.theme().sidebar_foreground)
             .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .gap_1p5()
-                    .px_3()
-                    .py_1p5()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(div().font_semibold().text_sm().child(i18n::commit()))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(i18n::changes_count(count)),
-                    ),
+                file_list_header(
+                    i18n::commit(),
+                    i18n::changes_count(count),
+                    repository
+                        .filter(|_| count > 0)
+                        .map(|repo| ("changes-line-totals", repo.line_totals())),
+                    cx,
+                )
+                .py_1p5()
+                .border_b_1()
+                .border_color(cx.theme().border),
             );
         let files = div().size_full().min_h_0();
         let files = if count == 0 {
@@ -692,14 +689,7 @@ impl ChangesView {
             } else {
                 i18n::no_repository_open()
             };
-            files.child(
-                div()
-                    .px_3()
-                    .py_1p5()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(message),
-            )
+            files.child(file_list_note(message, cx))
         } else {
             files.child(List::new(&self.files).small())
         };

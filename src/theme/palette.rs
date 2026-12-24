@@ -250,3 +250,6 @@ impl Palette {
 fn hex(rgba: u32) -> SharedString {
     format!("#{rgba:08x}").into()
 }
+
+#[cfg(test)]
+mod tests;

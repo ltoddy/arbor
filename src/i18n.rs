@@ -207,6 +207,7 @@ messages! {
     delta_unmodified: ("未修改", "Unmodified"),
 
     changes_count(count): ("{count} 个更改", "{count} changes"),
+    line_totals(additions, deletions): ("共新增 {additions} 行，删除 {deletions} 行", "Total lines: {additions} added, {deletions} deleted"),
     file_position(position, total): ("{position}/{total} 个文件", "{position}/{total} files"),
     changed_lines(count): ("{count} 行更改", "{count} changed lines"),
     commit_short(hash): ("提交 {hash}", "Commit {hash}"),
@@ -454,3 +455,6 @@ impl TimeUnit {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

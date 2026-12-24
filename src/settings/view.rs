@@ -451,3 +451,6 @@ fn font_index(choices: &[FontChoice], family: Option<&str>) -> IndexPath {
     let ix = choices.iter().position(|choice| choice.family.as_deref() == family).unwrap_or(0);
     IndexPath::default().row(ix)
 }
+
+#[cfg(test)]
+mod tests;

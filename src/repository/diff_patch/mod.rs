@@ -5,6 +5,9 @@ mod error;
 mod parse;
 mod selection;
 
+#[cfg(test)]
+mod tests;
+
 pub use self::block::ChangeBlock;
 use self::error::Result;
 pub use self::error::{PartialPatchError, PatchError};

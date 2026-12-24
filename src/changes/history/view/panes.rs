@@ -1,7 +1,7 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::list::List;
+use gpui_kit::component::list::{List, ListDelegate, ListState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
@@ -15,7 +15,7 @@ use gpui_kit::{
     Styled as _, Window, div, relative,
 };
 
-use crate::changes::history::view::list::Rows;
+use crate::changes::file_list::file_list_header;
 use crate::changes::history::view::{Details, HistoryEvent, HistoryView};
 use crate::repository::CommitDetails;
 use crate::{i18n, theme};
@@ -96,7 +96,7 @@ impl HistoryView {
                 .child(
                     resizable_panel()
                         .size_range(unit * 2.5..Pixels::MAX)
-                        .child(self.render_commit_files(details.files().len(), window, cx)),
+                        .child(self.render_commit_files(details, window, cx)),
                 )
                 .child(
                     resizable_panel()
@@ -106,24 +106,17 @@ impl HistoryView {
         )
     }
 
-    fn render_commit_files(&self, count: usize, window: &Window, cx: &App) -> Div {
+    fn render_commit_files(&self, details: &CommitDetails, window: &Window, cx: &App) -> Div {
+        let count = details.files().len();
         pane_column()
             .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .px_3()
-                    .py_0p5()
-                    .gap_1p5()
-                    .text_sm()
-                    .font_semibold()
-                    .child(i18n::files())
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_normal()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(count.to_string()),
-                    ),
+                file_list_header(
+                    i18n::files(),
+                    count.to_string(),
+                    (count > 0).then(|| ("commit-line-totals", details.line_totals())),
+                    cx,
+                )
+                .py_0p5(),
             )
             .child(list_panel("history-files", &self.files, window, cx))
     }
@@ -217,9 +210,9 @@ fn metadata_with_tooltip(id: &'static str, text: SharedString, cx: &App) -> Stat
         .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
 }
 
-fn list_panel<T: 'static>(
+fn list_panel<D: ListDelegate>(
     id: &'static str,
-    list: &Rows<T>,
+    list: &Entity<ListState<D>>,
     window: &Window,
     cx: &App,
 ) -> impl IntoElement {

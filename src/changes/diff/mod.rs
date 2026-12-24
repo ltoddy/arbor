@@ -20,6 +20,8 @@ use crate::{i18n, theme};
 
 pub mod continuous;
 pub mod overview;
+#[cfg(test)]
+mod tests;
 pub mod tools;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

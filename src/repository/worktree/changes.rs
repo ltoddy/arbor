@@ -11,6 +11,9 @@ use crate::repository::worktree::{
     display_patch_buffer, operation_patch_buffer, status_label,
 };
 
+#[cfg(test)]
+mod tests;
+
 pub const PATCH_CONTEXT_LINES: u32 = 3;
 pub const DISPLAY_CONTEXT_LINES: u32 = 1_000_000;
 
@@ -22,11 +25,22 @@ pub struct RepositorySnapshot {
     branch: BranchKind,
     has_commit: bool,
     changes: Vec<FileChange>,
+    line_totals: LineStats,
 }
 
 impl RepositorySnapshot {
     fn new(root: PathBuf, branch: BranchKind, has_commit: bool, changes: Vec<FileChange>) -> Self {
-        Self { root, branch, has_commit, changes }
+        let (additions, deletions) =
+            changes.iter().map(FileChange::stats).fold((0, 0), |(additions, deletions), stats| {
+                (additions + stats.additions(), deletions + stats.deletions())
+            });
+        Self {
+            root,
+            branch,
+            has_commit,
+            changes,
+            line_totals: LineStats::new(additions, deletions),
+        }
     }
 
     pub fn root(&self) -> &Path {
@@ -43,6 +57,10 @@ impl RepositorySnapshot {
 
     pub fn changes(&self) -> &[FileChange] {
         &self.changes
+    }
+
+    pub fn line_totals(&self) -> LineStats {
+        self.line_totals
     }
 }
 

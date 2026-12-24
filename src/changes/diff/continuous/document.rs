@@ -5,6 +5,9 @@ use gpui_kit::component::diff::DiffSide;
 
 use crate::changes::diff::continuous::index as side_index;
 
+#[cfg(test)]
+mod tests;
+
 pub const DISPLAY_CONTEXT_LINES: u32 = 1_000_000;
 const MAX_INLINE_BYTES: usize = 4096;
 

@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 600" role="img" aria-labelledby="title description">
   <title id="title">Arbor 主窗口布局示意图</title>
-  <desc id="description">窗口顶部是标题栏、仓库工具栏和错误提示条。左侧是变更侧栏：标题行、已暂存/未暂存文件列表（行尾为状态标记与增删行数）和提交面板。
-    右侧上方是 Diff 面板（工具栏、版本对照行、正文、底部状态栏），下方是历史面板；历史日志页从左到右是引用栏、提交列表区和提交详情栏。虚线标出可调整大小的分隔线。</desc>
+  <desc id="description">窗口顶部是标题栏、仓库工具栏和错误提示条。左侧是变更侧栏：标题行（右侧为总增删行数）、已暂存/未暂存文件列表（行尾为状态标记）和提交面板。
+    右侧上方是 Diff 面板（工具栏、版本对照行、正文、底部状态栏），下方是历史面板；历史日志页从左到右是引用栏、提交列表区和提交详情栏（提交文件列表标题行右侧为总增删行数）。虚线标出可调整大小的分隔线。</desc>
   <style>
     text { font-family: system-ui, -apple-system, "PingFang SC", "Noto Sans CJK SC", sans-serif; fill: #15243a; }
     .label { font-size: 16px; font-weight: 650; }
@@ -51,7 +51,8 @@
   <text class="detail" x="36" y="129">仓库错误提示条（按需显示）</text>
 
   <!-- 变更侧栏 -->
-  <text class="strong" x="36" y="158">侧栏标题行：提交 · 11 个更改</text>
+  <text class="strong" x="36" y="158">提交 · 4 个更改</text>
+  <text class="tail" x="232" y="158" text-anchor="end"><tspan class="st-add">+58</tspan><tspan class="st-del"> −44</tspan></text>
   <text class="label" x="36" y="196">变更文件列表</text>
 
   <rect x="36" y="206" width="196" height="220" rx="5" fill="#fff" stroke="#c9d5e4"/>
@@ -59,22 +60,22 @@
   <rect x="49" y="237" width="12" height="12" rx="2" fill="#2f6fed" stroke="#2f6fed"/>
   <path d="M52 243l2.2 2.2 4-4.4" fill="none" stroke="#fff" stroke-width="1.6"/>
   <text class="detail" x="69" y="248">mod.rs</text>
-  <text class="tail" x="222" y="248" text-anchor="end"><tspan class="st-m">M</tspan><tspan class="st-del"> −1</tspan></text>
+  <text class="tail" x="222" y="248" text-anchor="end"><tspan class="st-m">M</tspan></text>
   <path class="rule" d="M49 260h173"/>
 
   <text class="detail" x="49" y="280">未暂存</text>
 
   <rect x="49" y="289" width="12" height="12" rx="2" fill="#fff" stroke="#8fa3bd"/>
   <text class="detail" x="69" y="300">file_list.rs</text>
-  <text class="tail" x="222" y="300" text-anchor="end"><tspan class="st-m">M</tspan><tspan class="st-add"> +17</tspan><tspan class="st-del"> −28</tspan></text>
+  <text class="tail" x="222" y="300" text-anchor="end"><tspan class="st-m">M</tspan></text>
 
   <rect x="49" y="313" width="12" height="12" rx="2" fill="#fff" stroke="#8fa3bd"/>
   <text class="detail" x="69" y="324">labels.rs</text>
-  <text class="tail" x="222" y="324" text-anchor="end"><tspan class="st-m">M</tspan><tspan class="st-add"> +28</tspan><tspan class="st-del"> −2</tspan></text>
+  <text class="tail" x="222" y="324" text-anchor="end"><tspan class="st-m">M</tspan></text>
 
   <rect x="49" y="337" width="12" height="12" rx="2" fill="#fff" stroke="#8fa3bd"/>
   <text class="detail" x="69" y="348">diff_pane.rs</text>
-  <text class="tail" x="222" y="348" text-anchor="end"><tspan class="st-m">M</tspan><tspan class="st-add"> +13</tspan><tspan class="st-del"> −13</tspan></text>
+  <text class="tail" x="222" y="348" text-anchor="end"><tspan class="st-m">M</tspan></text>
 
   <path d="M49 372h173M49 392h150M49 412h160" stroke="#e6ecf4" stroke-width="3" stroke-linecap="round"/>
 
@@ -109,6 +110,7 @@
 
   <text class="label" x="732" y="430">提交详情栏</text>
   <text class="detail" x="732" y="456">提交文件列表</text>
+  <text class="tail" x="924" y="456" text-anchor="end"><tspan class="st-add">+34</tspan><tspan class="st-del"> −12</tspan></text>
   <path d="M732 474h180M732 488h150" stroke="#e6ecf4" stroke-width="3" stroke-linecap="round"/>
   <text class="detail" x="732" y="520">提交信息区</text>
   <path d="M732 536h180M732 550h140" stroke="#e6ecf4" stroke-width="3" stroke-linecap="round"/>

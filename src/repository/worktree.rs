@@ -10,6 +10,8 @@ use crate::repository::error::RepositoryError;
 
 mod changes;
 mod history;
+#[cfg(test)]
+pub mod tests;
 mod watch;
 
 pub use self::changes::{ChangeGroup, DiffBundle, FileChange, RepositorySnapshot};

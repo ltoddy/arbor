@@ -1,14 +1,17 @@
 mod list;
 mod panes;
+#[cfg(test)]
+mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use git2::Oid;
 use gpui_kit::base::{Tab, Tabs};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::list::ListEvent;
+use gpui_kit::component::list::{ListEvent, ListState};
 use gpui_kit::component::resizable::ResizableState;
 use gpui_kit::component::{ActiveTheme as _, IndexPath, h_flex, v_flex};
 use gpui_kit::{
@@ -18,6 +21,7 @@ use gpui_kit::{
 
 use self::list::{DockList, RefKey, Row, Rows, new_list, select_index};
 use self::panes::{note, render_worktrees};
+use crate::changes::file_list::FileList;
 use crate::repository::{CommitDetails, CommitEntry, CommitFile, History, RefEntry, Worktree};
 use crate::{i18n, theme};
 
@@ -42,7 +46,7 @@ enum Details {
     #[default]
     Idle,
     Loading,
-    Ready(CommitDetails),
+    Ready(Rc<CommitDetails>),
     Failed(String),
 }
 
@@ -51,7 +55,7 @@ impl Details {
         Self::Loading
     }
 
-    fn ready(details: CommitDetails) -> Self {
+    fn ready(details: Rc<CommitDetails>) -> Self {
         Self::Ready(details)
     }
 
@@ -74,7 +78,7 @@ pub struct HistoryView {
     commit_search: Entity<InputState>,
     refs: Rows<Option<RefKey>>,
     commits: Rows<Oid>,
-    files: Rows<CommitFile>,
+    files: Entity<ListState<FileList>>,
     worktrees: Rows<PathBuf>,
     history_generation: u64,
     detail_generation: u64,
@@ -92,7 +96,7 @@ impl HistoryView {
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n::search_commits()));
         let refs: Rows<Option<RefKey>> = new_list(i18n::no_matching_refs(), window, cx);
         let commits: Rows<Oid> = new_list(i18n::no_commits_yet(), window, cx);
-        let files: Rows<CommitFile> = new_list(i18n::no_changed_files(), window, cx);
+        let files = FileList::state(window, cx);
         let worktrees: Rows<PathBuf> = new_list(i18n::no_worktrees(), window, cx);
         let subscriptions = vec![
             cx.subscribe_in(&ref_filter, window, |this, _, event, window, cx| match event {
@@ -144,9 +148,9 @@ impl HistoryView {
                 if let ListEvent::Confirm(ix) = *event
                     && let Details::Ready(_) = this.details
                     && let Some(id) = this.selected_commit
-                    && let Some(row) = list.read(cx).delegate().row(ix)
+                    && let Some(file) = list.read(cx).delegate().committed_file(ix)
                 {
-                    cx.emit(HistoryEvent::open_diff(id, row.value().clone()));
+                    cx.emit(HistoryEvent::open_diff(id, file.clone()));
                 }
             }),
             cx.subscribe(&worktrees, |this, list, event, cx| {
@@ -316,7 +320,7 @@ impl HistoryView {
         self.detail_generation += 1;
         self.details = Details::default();
         self.files.update(cx, |list, cx| {
-            *list.delegate_mut() = DockList::new([], i18n::no_changed_files());
+            *list.delegate_mut() = FileList::default();
             select_index(list, None, window, cx);
         });
         if let (Some(id), Some(root)) = (id, self.root.clone()) {
@@ -333,10 +337,9 @@ impl HistoryView {
                     this.detail_task = None;
                     this.details = match result {
                         Ok(details) => {
-                            let rows = details.files().iter().map(Row::file);
+                            let details = Rc::new(details);
                             this.files.update(cx, |list, cx| {
-                                *list.delegate_mut() =
-                                    DockList::new(rows, i18n::no_changed_files());
+                                *list.delegate_mut() = FileList::from_commit(Rc::clone(&details));
                                 cx.notify();
                             });
                             Details::ready(details)

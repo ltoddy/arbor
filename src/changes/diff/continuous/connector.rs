@@ -10,6 +10,9 @@ use gpui_kit::{
 
 use crate::changes::diff::continuous::document::{ChangeBand, ContinuousDocument};
 
+#[cfg(test)]
+mod tests;
+
 pub fn connector(
     document: Arc<ContinuousDocument>,
     original: Entity<EditorState>,

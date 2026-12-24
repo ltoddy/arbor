@@ -6,8 +6,10 @@
 
 ---
 
-![截图 light](assets/screenshot-light.png)
-![截图 dark](assets/screenshot-dark.png)
+<p align="center">
+  <img src="assets/screenshot-light.png" alt="浅色主题截图" width="49%">
+  <img src="assets/screenshot-dark.png" alt="深色主题截图" width="49%">
+</p>
 
 ## 安装
 
