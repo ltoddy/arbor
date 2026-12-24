@@ -3,15 +3,18 @@ mod view;
 
 use std::path::PathBuf;
 
+use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, WindowExt as _};
 use gpui_kit::{
-    App, AppContext as _, Global, ParentElement as _, SharedString, Styled as _, Window,
+    App, AppContext as _, Context, Global, ParentElement as _, SharedString, Styled as _, Window,
     WindowAppearance, px,
 };
 
-use self::store::{Preferences, Store};
-use self::view::SettingsView;
-use crate::{i18n, theme};
+use self::store::{Appearance, Preferences, Store};
+use self::view::FontFields;
+use crate::changes::RefreshChanges;
+use crate::i18n::{self, Language};
+use crate::{desktop_commands, theme};
 
 gpui_kit::actions!(arbor, [OpenSettings]);
 
@@ -51,6 +54,39 @@ impl Settings {
 
     fn active_preferences(&self) -> &Preferences {
         self.preview.as_ref().unwrap_or(&self.preferences)
+    }
+
+    fn preview(preferences: Preferences, cx: &mut App) {
+        let settings = cx.global_mut::<Self>();
+        if settings.active_preferences() != &preferences {
+            settings.preview = (preferences != settings.preferences).then_some(preferences);
+            apply(cx);
+        }
+    }
+
+    fn discard_preview(cx: &mut App) {
+        if cx.global_mut::<Self>().preview.take().is_some() {
+            apply(cx);
+        }
+    }
+
+    fn commit(preferences: Preferences, cx: &mut App) -> bool {
+        let settings = cx.global_mut::<Self>();
+        let language = preferences.language();
+        let language_changed = settings.preferences.language() != language;
+        let changed = settings.active_preferences() != &preferences;
+        settings.preferences = preferences;
+        settings.preview = None;
+        settings.load_error = None;
+        if changed {
+            apply(cx);
+        }
+        if language_changed {
+            language.activate();
+            desktop_commands::rebuild_menus(cx);
+            cx.refresh_windows();
+        }
+        language_changed
     }
 }
 
@@ -123,9 +159,9 @@ pub fn last_repository(cx: &App) -> Option<PathBuf> {
 }
 
 pub fn remember_repository(path: PathBuf, cx: &mut App) {
-    let Some(store) = cx.try_global::<Settings>().map(|settings| settings.store.clone()) else {
+    if !cx.has_global::<Settings>() {
         return;
-    };
+    }
     let preferences = {
         let settings = cx.global_mut::<Settings>();
         if settings.preferences.last_repository().is_some_and(|current| current == path.as_path()) {
@@ -134,10 +170,7 @@ pub fn remember_repository(path: PathBuf, cx: &mut App) {
         settings.preferences.set_last_repository(Some(path));
         settings.preferences.clone()
     };
-    cx.background_spawn(async move {
-        let _ = store.save(&preferences);
-    })
-    .detach();
+    cx.global::<Settings>().store.save_in_background(preferences, cx).detach();
 }
 
 pub fn open(window: &mut Window, cx: &mut App) {
@@ -161,44 +194,127 @@ pub fn open(window: &mut Window, cx: &mut App) {
                 false
             })
             .on_cancel(move |_, _, cx| {
-                if cancel.read(cx).is_saving() {
+                if cancel.read(cx).saving {
                     return false;
                 }
-                discard_preview(cx);
+                Settings::discard_preview(cx);
                 true
             })
             .child(view.clone())
     });
-    view.update(cx, |view, _| view.set_dialog(id));
+    view.update(cx, |view, _| view.dialog = Some(id));
 }
 
-fn preview(preferences: Preferences, cx: &mut App) {
-    let settings = cx.global_mut::<Settings>();
-    if settings.active_preferences() != &preferences {
-        settings.preview = (preferences != settings.preferences).then_some(preferences);
-        apply(cx);
+struct SettingsView {
+    dialog: Option<DialogId>,
+    draft: Preferences,
+    fonts: FontFields,
+    saving: bool,
+    message: Option<String>,
+}
+
+impl SettingsView {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let settings = cx.global::<Settings>();
+        let draft = settings.preferences.clone();
+        let message = settings.load_error.as_ref().map(i18n::load_settings_failed);
+        let fonts = FontFields::new(&draft, window, cx);
+        Self { dialog: None, draft, fonts, saving: false, message }
+    }
+
+    fn snapshot(&self, cx: &App) -> Preferences {
+        let mut preferences = self.draft.clone();
+        self.fonts.read_into(&mut preferences, cx);
+        preferences
+    }
+
+    fn preview(&self, cx: &mut App) {
+        if !self.saving {
+            Settings::preview(self.snapshot(cx), cx);
+        }
+    }
+
+    fn change_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
+        self.draft.set_appearance(appearance);
+        self.preview(cx);
+        cx.notify();
+    }
+
+    fn change_wrap(&mut self, wrap_diff_lines: bool, cx: &mut Context<Self>) {
+        self.draft.set_wrap_diff_lines(wrap_diff_lines);
+        self.preview(cx);
+        cx.notify();
+    }
+
+    fn change_language(&mut self, language: Language, window: &Window, cx: &mut Context<Self>) {
+        if self.draft.language() == language {
+            return;
+        }
+        self.draft.set_language(language);
+        let preferences = self.snapshot(cx);
+        Settings::preview(preferences.clone(), cx);
+        Self::persist(preferences, SaveKind::language_change(), window, cx);
+    }
+
+    fn save(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        let preferences = self.snapshot(cx);
+        self.saving = true;
+        self.message = None;
+        Self::persist(preferences, SaveKind::explicit(), window, cx);
+        cx.notify();
+    }
+
+    fn cancel(&self, window: &mut Window, cx: &mut App) {
+        if let Some(id) = self.dialog {
+            Settings::discard_preview(cx);
+            window.close_dialog_by_id(id, cx);
+        }
+    }
+
+    fn persist(preferences: Preferences, kind: SaveKind, window: &Window, cx: &mut Context<Self>) {
+        let write = cx.global::<Settings>().store.save_in_background(preferences, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = write.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let is_explicit = matches!(kind, SaveKind::Explicit);
+                if is_explicit {
+                    this.saving = false;
+                }
+                match result {
+                    Ok(preferences) => {
+                        let language_changed = Settings::commit(preferences, cx);
+                        if is_explicit && let Some(id) = this.dialog {
+                            window.close_dialog_by_id(id, cx);
+                        }
+                        if language_changed {
+                            cx.dispatch_action(&RefreshChanges::new());
+                        }
+                    },
+                    Err(error) => {
+                        this.message = Some(i18n::save_settings_failed(error));
+                    },
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 
-fn discard_preview(cx: &mut App) {
-    if cx.global_mut::<Settings>().preview.take().is_some() {
-        apply(cx);
-    }
+enum SaveKind {
+    LanguageChange,
+    Explicit,
 }
 
-pub fn commit(preferences: Preferences, cx: &mut App) -> bool {
-    let settings = cx.global_mut::<Settings>();
-    let language = preferences.language();
-    let language_changed = settings.preferences.language() != language;
-    let changed = settings.active_preferences() != &preferences;
-    settings.preferences = preferences;
-    settings.preview = None;
-    settings.load_error = None;
-    if changed {
-        apply(cx);
+impl SaveKind {
+    fn language_change() -> Self {
+        Self::LanguageChange
     }
-    if language_changed {
-        i18n::apply(language, cx);
+
+    fn explicit() -> Self {
+        Self::Explicit
     }
-    language_changed
 }

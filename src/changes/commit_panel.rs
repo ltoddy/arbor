@@ -20,6 +20,29 @@ pub enum CommitPanelEvent {
     Finished,
 }
 
+#[derive(Clone)]
+enum CommitIntent {
+    Commit(CommitMode),
+    CommitAndPush(Upstream),
+}
+
+impl CommitIntent {
+    fn commit(mode: CommitMode) -> Self {
+        Self::Commit(mode)
+    }
+
+    fn commit_and_push(target: Upstream) -> Self {
+        Self::CommitAndPush(target)
+    }
+
+    fn mode(&self) -> CommitMode {
+        match self {
+            Self::Commit(mode) => *mode,
+            Self::CommitAndPush(_) => CommitMode::Create,
+        }
+    }
+}
+
 pub struct CommitPanel {
     repository: Option<Rc<RepositorySnapshot>>,
     blocked: bool,
@@ -118,12 +141,7 @@ impl CommitPanel {
             return;
         }
         let Some(repository) = self.repository.clone() else { return };
-        match self.mode {
-            CommitMode::Create => {
-                self.run_commit(&repository, CommitMode::Create, None, window, cx)
-            },
-            CommitMode::Amend => Self::confirm_commit(repository, None, window, cx),
-        }
+        self.submit_commit(repository, CommitIntent::commit(self.mode), window, cx);
     }
 
     fn request_commit_and_push(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -139,7 +157,12 @@ impl CommitPanel {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.task = None;
                 match result {
-                    Ok(target) => Self::confirm_commit(repository, Some(target), window, cx),
+                    Ok(target) => this.submit_commit(
+                        repository,
+                        CommitIntent::commit_and_push(target),
+                        window,
+                        cx,
+                    ),
                     Err(error) => this.error = Some(error.to_string()),
                 }
                 cx.emit(CommitPanelEvent::BusyChanged);
@@ -150,39 +173,42 @@ impl CommitPanel {
         cx.notify();
     }
 
-    fn confirm_commit(
+    fn submit_commit(
+        &mut self,
         repository: Rc<RepositorySnapshot>,
-        target: Option<Upstream>,
+        intent: CommitIntent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let push_description = match &intent {
+            CommitIntent::Commit(CommitMode::Create) => {
+                self.run_commit(&repository, &intent, window, cx);
+                return;
+            },
+            CommitIntent::Commit(CommitMode::Amend) => None,
+            CommitIntent::CommitAndPush(target) => {
+                Some(i18n::push_confirm_description(target.label()))
+            },
+        };
         let entity = cx.weak_entity();
-        let push_description =
-            target.as_ref().map(|target| i18n::push_confirm_description(target.label()));
         window.open_alert_dialog(cx, move |dialog, _, cx| {
             let entity = entity.clone();
             let repository = Rc::clone(&repository);
-            let target = target.clone();
+            let intent = intent.clone();
             let dialog = dialog.bg(theme::popup_surface(cx)).confirm();
-            let (dialog, mode) = match &push_description {
-                Some(description) => (
-                    dialog
-                        .title(i18n::push_confirm_title())
-                        .description(description.clone())
-                        .ok_text(i18n::commit_and_push()),
-                    CommitMode::Create,
-                ),
-                None => (
-                    dialog
-                        .title(i18n::amend_confirm_title())
-                        .description(i18n::amend_confirm_description())
-                        .ok_text(i18n::amend_commit()),
-                    CommitMode::Amend,
-                ),
+            let dialog = match &push_description {
+                Some(description) => dialog
+                    .title(i18n::push_confirm_title())
+                    .description(description.clone())
+                    .ok_text(i18n::commit_and_push()),
+                None => dialog
+                    .title(i18n::amend_confirm_title())
+                    .description(i18n::amend_confirm_description())
+                    .ok_text(i18n::amend_commit()),
             };
             dialog.on_ok(move |_, window, cx| {
                 let _ = entity.update(cx, |this, cx| {
-                    this.run_commit(&repository, mode, target.as_ref(), window, cx);
+                    this.run_commit(&repository, &intent, window, cx);
                 });
                 true
             })
@@ -192,12 +218,11 @@ impl CommitPanel {
     fn run_commit(
         &mut self,
         repository: &Rc<RepositorySnapshot>,
-        mode: CommitMode,
-        target: Option<&Upstream>,
+        intent: &CommitIntent,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if self.mode != mode
+        if self.mode != intent.mode()
             || self.repository.as_ref().is_none_or(|current| !Rc::ptr_eq(current, repository))
             || !self.is_ready(cx)
         {
@@ -205,12 +230,12 @@ impl CommitPanel {
         }
         let root = repository.root().to_owned();
         let message = self.message.read(cx).value();
-        let target = target.cloned();
+        let intent = intent.clone();
         let command = cx.background_spawn(async move {
             let git = GitWorktree::open(root)?;
-            match target {
-                Some(target) => git.commit_and_push(message, &target),
-                None => git.commit(message, mode).map(|()| None),
+            match intent {
+                CommitIntent::Commit(mode) => git.commit(message, mode).map(|()| None),
+                CommitIntent::CommitAndPush(target) => git.commit_and_push(message, &target),
             }
         });
         self.error = None;

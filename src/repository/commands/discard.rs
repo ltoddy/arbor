@@ -110,32 +110,15 @@ impl GitWorktree {
     fn has_exact_name(&self, path: impl AsRef<Path>) -> Result<bool, CommandError> {
         let path = path.as_ref();
         let Some(name) = path.file_name() else { return Err(unsafe_worktree_path(path)) };
-        let parent = self.root.join(path.parent().unwrap_or_else(|| Path::new("")));
-        let entries = fs::read_dir(&parent)
-            .map_err(|source| CommandError::io("inspect the path spelling", &parent, source))?;
-        for entry in entries {
-            let entry = entry
-                .map_err(|source| CommandError::io("inspect the path spelling", &parent, source))?;
-            if entry.file_name() == name {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        self.has_exact_path_name(path, name, "inspect the path spelling")
     }
 
     fn restore_worktree_path(&self, path: impl AsRef<Path>) -> Result<(), CommandError> {
         let path = path.as_ref();
         self.checked(
             "restore the selected worktree path from the index",
-            self.command()
-                .args([
-                    "--literal-pathspecs",
-                    "restore",
-                    "--worktree",
-                    "--overlay",
-                    "--no-recurse-submodules",
-                    "--",
-                ])
+            self.literal_command()
+                .args(["restore", "--worktree", "--overlay", "--no-recurse-submodules", "--"])
                 .arg(path),
         )?;
         Ok(())

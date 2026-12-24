@@ -15,8 +15,8 @@ use gpui_kit::{
     Styled as _, Window, div, relative,
 };
 
-use crate::changes::file_list::file_list_header;
-use crate::changes::history::view::{Details, HistoryEvent, HistoryView};
+use crate::changes::file_list::{file_list_header, file_list_note};
+use crate::changes::history::view::{Details, HistoryView};
 use crate::repository::CommitDetails;
 use crate::{i18n, theme};
 
@@ -77,14 +77,17 @@ impl HistoryView {
         let panel = div().size_full().min_w_0().min_h_0();
         let details = match &self.details {
             Details::Idle => {
-                return panel.child(note(SharedString::new_static(i18n::select_commit()), cx));
+                return panel
+                    .child(file_list_note(SharedString::new_static(i18n::select_commit()), cx));
             },
             Details::Loading => {
-                return panel.child(note(SharedString::new_static(i18n::reading_commit()), cx));
+                return panel
+                    .child(file_list_note(SharedString::new_static(i18n::reading_commit()), cx));
             },
             Details::Failed(error) => {
                 return panel.child(
-                    note(i18n::couldnt_read_commit(error), cx).text_color(cx.theme().danger),
+                    file_list_note(i18n::couldnt_read_commit(error), cx)
+                        .text_color(cx.theme().danger),
                 );
             },
             Details::Ready(details) => details,
@@ -184,13 +187,8 @@ pub fn render_worktrees(view: &HistoryView, window: &Window, cx: &Context<Histor
                         .small()
                         .ghost()
                         .label(i18n::open_worktree())
-                        .disabled(view.selected_worktree(cx).is_none())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(path) = this.selected_worktree(cx) {
-                                let event = HistoryEvent::open_worktree(path);
-                                cx.emit(event);
-                            }
-                        })),
+                        .disabled(view.worktree_at(None, cx).is_none())
+                        .on_click(cx.listener(|this, _, _, cx| this.open_worktree(None, cx))),
                 ),
         )
         .child(list_panel("history-worktrees", &view.worktrees, window, cx))
@@ -236,8 +234,4 @@ fn search_field(label: &'static str, input: &Entity<InputState>, cx: &App) -> Di
             .cleanable(true)
             .prefix(Icon::new(IconName::Search).small().text_color(cx.theme().muted_foreground)),
     )
-}
-
-pub fn note(message: impl Into<SharedString>, cx: &App) -> Div {
-    div().px_3().py_1p5().text_sm().text_color(cx.theme().muted_foreground).child(message.into())
 }

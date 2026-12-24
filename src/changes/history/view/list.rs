@@ -12,9 +12,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window, div, relative, rems,
 };
 
-use crate::changes::file_row::compact_row;
+use crate::changes::file_list::{compact_row, file_list_note};
 use crate::changes::history::view::graph::CommitGraph;
-use crate::changes::history::view::panes::note;
 use crate::changes::labels;
 use crate::i18n;
 use crate::repository::{CommitEntry, History, RefEntry, WorktreeEntry};
@@ -35,6 +34,10 @@ impl<T> DockList<T> {
 
     pub fn row(&self, ix: IndexPath) -> Option<&Row<T>> {
         self.visible.get(ix.row).and_then(|ix| self.rows.get(*ix))
+    }
+
+    pub fn first_index(&self) -> Option<IndexPath> {
+        (!self.visible.is_empty()).then(|| IndexPath::new(0))
     }
 
     pub fn filter(&mut self, mut matches: impl FnMut(&Row<T>) -> bool, empty: &'static str) {
@@ -79,7 +82,8 @@ impl DockList<Oid> {
         empty: &'static str,
     ) {
         self.filter(matches, empty);
-        self.graph = Some(CommitGraph::new(commits, &self.visible));
+        let visible_commits = self.visible.iter().map(|&ix| &commits[ix]);
+        self.graph = Some(CommitGraph::new(visible_commits));
     }
 }
 
@@ -174,7 +178,7 @@ impl<T: 'static> ListDelegate for DockList<T> {
         _: &mut Window,
         cx: &mut Context<ListState<Self>>,
     ) -> impl IntoElement {
-        note(SharedString::new_static(self.empty), cx)
+        file_list_note(SharedString::new_static(self.empty), cx)
     }
 
     fn set_selected_index(

@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::rc::Rc;
 
+use git2::Delta;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -14,8 +15,7 @@ use gpui_kit::{
 };
 
 use crate::changes::ChangesView;
-use crate::changes::file_row::file_row;
-use crate::changes::labels::total_line_stats;
+use crate::changes::labels::{file_status_trailing, total_line_stats};
 use crate::changes::path::diff_path;
 use crate::i18n;
 use crate::repository::{
@@ -64,24 +64,22 @@ impl FileList {
     }
 
     fn section(&self, ix: usize) -> &[FileChange] {
-        let Some(files) = self.worktree() else { return &[] };
-        let (staged, unstaged) = files.repository.changes().split_at(files.staged_count);
-        match ix {
-            0 => staged,
-            1 => unstaged,
-            _ => &[],
-        }
+        self.worktree().map_or(&[], |files| files.section(ix))
     }
 
     pub fn file(&self, ix: IndexPath) -> Option<&FileChange> {
         self.section(ix.section).get(ix.row)
     }
 
-    pub fn committed_file(&self, ix: IndexPath) -> Option<&CommitFile> {
+    fn committed_files(&self, section: usize) -> &[CommitFile] {
         match &self.source {
-            FileListSource::Commit(details) if ix.section == 0 => details.files().get(ix.row),
-            _ => None,
+            FileListSource::Commit(details) if section == 0 => details.files(),
+            _ => &[],
         }
+    }
+
+    fn committed_file(&self, ix: IndexPath) -> Option<&CommitFile> {
+        self.committed_files(ix.section).get(ix.row)
     }
 
     pub fn file_position(&self, file: &FileChange) -> Option<(usize, usize)> {
@@ -101,7 +99,7 @@ impl FileList {
     }
 
     pub fn neighbor_after_removal(&self, file: &FileChange) -> Option<IndexPath> {
-        let section = usize::from(file.group() == ChangeGroup::Unstaged);
+        let section = change_section(file.group());
         let files = self.section(section);
         let row = files.partition_point(|candidate| candidate.path() < file.path());
         match files.get(row) {
@@ -125,7 +123,7 @@ impl FileList {
 
     pub fn initial_selection(&self, previous: Option<&FileChange>) -> Option<IndexPath> {
         if let Some(file) = previous {
-            let section = usize::from(file.group() == ChangeGroup::Unstaged);
+            let section = change_section(file.group());
             if let Some(ix) = [section, 1 - section]
                 .into_iter()
                 .find_map(|section| self.index_for_path_in_section(file.path(), section))
@@ -147,9 +145,9 @@ impl ListDelegate for FileList {
     }
 
     fn items_count(&self, section: usize, _: &App) -> usize {
-        match &self.source {
-            FileListSource::Commit(details) if section == 0 => details.files().len(),
-            _ => self.section(section).len(),
+        match self.worktree() {
+            Some(files) => files.section(section).len(),
+            None => self.committed_files(section).len(),
         }
     }
 
@@ -180,7 +178,8 @@ impl ListDelegate for FileList {
         if let Some(file) = self.committed_file(ix) {
             return Some(render_committed_file(file, cx));
         }
-        Some(self.worktree()?.render_file(self.file(ix)?, cx))
+        let files = self.worktree()?;
+        Some(files.render_file(files.section(ix.section).get(ix.row)?, cx))
     }
 
     fn item_accessibility_label(&self, ix: IndexPath, _: &App) -> Option<SharedString> {
@@ -219,6 +218,15 @@ impl WorktreeFiles {
         let staged_count =
             repository.changes().partition_point(|file| file.group() == ChangeGroup::Staged);
         Self { repository, staged_count, owner }
+    }
+
+    fn section(&self, ix: usize) -> &[FileChange] {
+        let (staged, unstaged) = self.repository.changes().split_at(self.staged_count);
+        match ix {
+            0 => staged,
+            1 => unstaged,
+            _ => &[],
+        }
     }
 
     fn render_file(&self, file: &FileChange, cx: &App) -> ListItem {
@@ -266,6 +274,23 @@ impl WorktreeFiles {
                 let _ = owner.update(cx, |owner, cx| owner.set_included(&file, window, cx, false));
             })
     }
+}
+
+fn change_section(group: ChangeGroup) -> usize {
+    usize::from(group == ChangeGroup::Unstaged)
+}
+
+pub fn compact_row(id: SharedString, content: impl FnOnce(Div) -> Div) -> ListItem {
+    ListItem::new(id).py_0p5().child(content(h_flex().w_full().min_w_0().gap_2()))
+}
+
+fn file_row(
+    id: SharedString,
+    status: Delta,
+    cx: &App,
+    content: impl FnOnce(Div) -> Div,
+) -> ListItem {
+    compact_row(id, |row| content(row).child(file_status_trailing(status, cx)))
 }
 
 fn render_committed_file(file: &CommitFile, cx: &App) -> ListItem {

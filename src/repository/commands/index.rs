@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::process::Command;
 use std::{fs, io, iter};
 
 use crate::repository::commands::{CommandError, GitWorktree, nul_records};
@@ -108,31 +107,13 @@ impl GitWorktree {
         Ok(())
     }
 
-    fn literal_command(&self) -> Command {
-        let mut command = self.command();
-        command.arg("--literal-pathspecs");
-        command
-    }
-
     fn check_path_spelling(&self, path: impl AsRef<Path>) -> Result<(), CommandError> {
         let path = path.as_ref();
         for entry in path.ancestors() {
             let Some(name) = entry.file_name() else {
                 break;
             };
-            let parent = self.root.join(entry.parent().unwrap_or_else(|| Path::new("")));
-            let entries = fs::read_dir(&parent)
-                .map_err(|source| CommandError::io("inspect selected path", &parent, source))?;
-            let mut exact = false;
-            for entry in entries {
-                let entry = entry
-                    .map_err(|source| CommandError::io("inspect selected path", &parent, source))?;
-                if entry.file_name() == name {
-                    exact = true;
-                    break;
-                }
-            }
-            if !exact {
+            if !self.has_exact_path_name(entry, name, "inspect selected path")? {
                 return Err(CommandError::invalid(format!(
                     "'{}' no longer matches the worktree path spelling; refresh the changes",
                     path.display()

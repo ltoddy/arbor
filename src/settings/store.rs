@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::{env, fs, io};
 
-use gpui_kit::WindowAppearance;
+use gpui_kit::{App, AppContext as _, Task, WindowAppearance};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -56,40 +56,20 @@ pub struct Preferences {
 
 impl Default for Preferences {
     fn default() -> Self {
-        Self::new(
-            Appearance::default(),
-            Language::default(),
-            None,
-            DEFAULT_INTERFACE_SIZE,
-            None,
-            DEFAULT_DIFF_SIZE,
-            false,
-        )
+        Self {
+            appearance: Appearance::default(),
+            language: Language::default(),
+            interface_font: None,
+            interface_font_size: DEFAULT_INTERFACE_SIZE,
+            diff_font: None,
+            diff_font_size: DEFAULT_DIFF_SIZE,
+            wrap_diff_lines: false,
+            last_repository: None,
+        }
     }
 }
 
 impl Preferences {
-    pub fn new(
-        appearance: Appearance,
-        language: Language,
-        interface_font: Option<String>,
-        interface_font_size: u8,
-        diff_font: Option<String>,
-        diff_font_size: u8,
-        wrap_diff_lines: bool,
-    ) -> Self {
-        Self {
-            appearance,
-            language,
-            interface_font,
-            interface_font_size,
-            diff_font,
-            diff_font_size,
-            wrap_diff_lines,
-            last_repository: None,
-        }
-    }
-
     pub fn appearance(&self) -> Appearance {
         self.appearance
     }
@@ -120,6 +100,28 @@ impl Preferences {
 
     pub fn last_repository(&self) -> Option<&Path> {
         self.last_repository.as_deref()
+    }
+
+    pub fn set_appearance(&mut self, appearance: Appearance) {
+        self.appearance = appearance;
+    }
+
+    pub fn set_language(&mut self, language: Language) {
+        self.language = language;
+    }
+
+    pub fn set_interface_font(&mut self, family: Option<String>, size: u8) {
+        self.interface_font = family;
+        self.interface_font_size = size;
+    }
+
+    pub fn set_diff_font(&mut self, family: Option<String>, size: u8) {
+        self.diff_font = family;
+        self.diff_font_size = size;
+    }
+
+    pub fn set_wrap_diff_lines(&mut self, wrap_diff_lines: bool) {
+        self.wrap_diff_lines = wrap_diff_lines;
     }
 
     pub fn set_last_repository(&mut self, last_repository: Option<PathBuf>) {
@@ -157,7 +159,16 @@ impl Store {
         Ok(preferences)
     }
 
-    pub fn save(&self, preferences: &Preferences) -> Result<(), StoreError> {
+    pub fn save_in_background(
+        &self,
+        preferences: Preferences,
+        cx: &App,
+    ) -> Task<Result<Preferences, StoreError>> {
+        let store = self.clone();
+        cx.background_spawn(async move { store.save(&preferences).map(|()| preferences) })
+    }
+
+    fn save(&self, preferences: &Preferences) -> Result<(), StoreError> {
         let path = self.path.as_ref().ok_or_else(StoreError::unavailable)?;
         let directory = path.parent().ok_or_else(StoreError::unavailable)?;
         let bytes = serde_json::to_vec_pretty(preferences)

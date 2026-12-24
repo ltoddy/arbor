@@ -195,13 +195,11 @@ impl ChangesView {
 
     fn diff_toolbar(&mut self, cx: &mut Context<Self>) -> Div {
         let file_position = self.file_position(cx);
-        let state = self.diff.read(cx);
-        let mode = state.mode();
         let view = self.diff_view.read(cx);
+        let mode = view.mode(cx);
         let block_count = view.block_count();
         let split_available = view.split_available();
-        let differences =
-            state.files().iter().map(|file| file.additions() + file.deletions()).sum::<usize>();
+        let differences = view.changed_lines(cx);
         let navigable = self.patch_status.is_ready() && differences > 0;
         let block_selector = self.diff_view.update(cx, |view, cx| view.block_selector(cx));
         let file_commands_busy = self.file_commands_busy(cx);
@@ -442,7 +440,7 @@ impl ChangesView {
         match self.missing_diff_side() {
             Some(DiffSide::Original) => row.child(version().child(modified)),
             Some(DiffSide::Modified) => row.child(version().child(original)),
-            _ if self.diff.read(cx).mode() == DiffMode::Split => {
+            _ if self.diff_view.read(cx).mode(cx) == DiffMode::Split => {
                 if let Some(split) = self.diff_view.read(cx).split_entity() {
                     split.read(cx).columns(
                         row,

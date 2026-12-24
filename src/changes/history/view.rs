@@ -19,8 +19,8 @@ use gpui_kit::{
 };
 
 use self::list::{DockList, RefKey, Row, Rows, new_list, select_index};
-use self::panes::{note, render_worktrees};
-use crate::changes::file_list::FileList;
+use self::panes::render_worktrees;
+use crate::changes::file_list::{FileList, file_list_note};
 use crate::repository::{CommitDetails, CommitEntry, CommitFile, History, RefEntry, Worktree};
 use crate::{i18n, theme};
 
@@ -143,24 +143,21 @@ impl HistoryView {
                 };
                 this.select_commit(id, window, cx);
             }),
-            cx.subscribe(&files, |this, list, event, cx| {
+            cx.subscribe(&files, |this, _, event, cx| {
                 if let ListEvent::Confirm(ix) = *event
-                    && let Details::Ready(_) = this.details
+                    && ix.section == 0
                     && let Some(id) = this.selected_commit
-                    && let Some(file) = list.read(cx).delegate().committed_file(ix)
+                    && let Some(event) = this.commit_file_event(id, ix.row)
                 {
-                    cx.emit(HistoryEvent::open_diff(id, file.clone()));
+                    cx.emit(event);
                 }
             }),
-            cx.subscribe(&worktrees, |this, list, event, cx| {
+            cx.subscribe(&worktrees, |this, _, event, cx| {
                 if this.history.is_none() {
                     return;
                 }
-                if let ListEvent::Confirm(ix) = *event
-                    && let Some(row) = list.read(cx).delegate().row(ix)
-                {
-                    let event = HistoryEvent::open_worktree(row.value());
-                    cx.emit(event);
+                if let ListEvent::Confirm(ix) = *event {
+                    this.open_worktree(Some(ix), cx);
                 }
                 cx.notify();
             }),
@@ -195,10 +192,7 @@ impl HistoryView {
             self.root = Some(root.clone());
             self.history = None;
             self.selected_ref = None;
-            self.selected_commit = None;
-            self.details = Details::default();
-            self.detail_task = None;
-            self.detail_generation += 1;
+            self.reset_details(None);
         }
         self.history_error = None;
         self.history_generation += 1;
@@ -252,7 +246,7 @@ impl HistoryView {
             let ix = previous
                 .and_then(|path| delegate.index_of(path))
                 .or_else(|| self.root.as_deref().and_then(|path| delegate.index_of(path)))
-                .or_else(|| delegate.row(IndexPath::new(0)).map(|_| IndexPath::new(0)));
+                .or_else(|| delegate.first_index());
             *list.delegate_mut() = delegate;
             select_index(list, ix, window, cx);
         });
@@ -299,7 +293,7 @@ impl HistoryView {
                 .selected_commit
                 .and_then(|id| delegate.index_of(&id))
                 .or_else(|| tip.and_then(|id| delegate.index_of(&id)))
-                .or_else(|| delegate.row(IndexPath::new(0)).map(|_| IndexPath::new(0)));
+                .or_else(|| delegate.first_index());
             let id = ix.and_then(|ix| delegate.row(ix)).map(|row| *row.value());
             select_index(list, ix, window, cx);
             id
@@ -308,14 +302,18 @@ impl HistoryView {
         cx.notify();
     }
 
-    fn select_commit(&mut self, id: Option<Oid>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_commit == id && !matches!(self.details, Details::Failed(_)) {
-            return;
-        }
+    fn reset_details(&mut self, id: Option<Oid>) {
         self.selected_commit = id;
         self.detail_task = None;
         self.detail_generation += 1;
         self.details = Details::default();
+    }
+
+    fn select_commit(&mut self, id: Option<Oid>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_commit == id && !matches!(self.details, Details::Failed(_)) {
+            return;
+        }
+        self.reset_details(id);
         self.files.update(cx, |list, cx| {
             *list.delegate_mut() = FileList::default();
             select_index(list, None, window, cx);
@@ -350,12 +348,20 @@ impl HistoryView {
         cx.notify();
     }
 
-    pub fn file_position(&self, id: Oid, file: &CommitFile) -> Option<(usize, usize)> {
-        if self.selected_commit != Some(id) {
-            return None;
+    fn selected_details(&self, id: Oid) -> Option<&CommitDetails> {
+        match &self.details {
+            Details::Ready(details) if self.selected_commit == Some(id) => Some(details),
+            _ => None,
         }
-        let Details::Ready(details) = &self.details else { return None };
-        let files = details.files();
+    }
+
+    fn commit_file_event(&self, id: Oid, position: usize) -> Option<HistoryEvent> {
+        let file = self.selected_details(id)?.files().get(position)?.clone();
+        Some(HistoryEvent::open_diff(id, file))
+    }
+
+    pub fn file_position(&self, id: Oid, file: &CommitFile) -> Option<(usize, usize)> {
+        let files = self.selected_details(id)?.files();
         let position = files.iter().position(|candidate| candidate == file)?;
         Some((position, files.len()))
     }
@@ -367,18 +373,13 @@ impl HistoryView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.selected_commit != Some(id) {
-            return;
-        }
-        let Details::Ready(details) = &self.details else { return };
-        let Some(file) = details.files().get(position).cloned() else { return };
+        let Some(event) = self.commit_file_event(id, position) else { return };
         self.files.update(cx, |list, cx| {
-            let ix = IndexPath::new(position);
-            list.set_selected_index(Some(ix), window, cx);
+            list.set_selected_index(Some(IndexPath::new(position)), window, cx);
             list.scroll_to_selected_item(window, cx);
             cx.notify();
         });
-        cx.emit(HistoryEvent::open_diff(id, file));
+        cx.emit(event);
     }
 
     fn history_tab(
@@ -415,11 +416,18 @@ impl HistoryView {
             }))
     }
 
-    fn selected_worktree<'app>(&self, cx: &'app App) -> Option<&'app Path> {
+    fn worktree_at<'app>(&self, ix: Option<IndexPath>, cx: &'app App) -> Option<&'app Path> {
         self.history.as_ref()?;
         let list = self.worktrees.read(cx);
-        let ix = list.selected_index()?;
+        let ix = ix.or_else(|| list.selected_index())?;
         list.delegate().row(ix).map(|row| row.value().as_path())
+    }
+
+    fn open_worktree(&self, ix: Option<IndexPath>, cx: &mut Context<Self>) {
+        if let Some(path) = self.worktree_at(ix, cx) {
+            let event = HistoryEvent::open_worktree(path);
+            cx.emit(event);
+        }
     }
 }
 
@@ -432,11 +440,11 @@ impl Render for HistoryView {
                 render_worktrees(self, window, cx)
             }
         } else if self.history_task.is_some() {
-            note(SharedString::new_static(i18n::reading_history()), cx)
+            file_list_note(SharedString::new_static(i18n::reading_history()), cx)
         } else if self.history_error.is_some() {
             div()
         } else {
-            note(SharedString::new_static(i18n::open_history_hint()), cx)
+            file_list_note(SharedString::new_static(i18n::open_history_hint()), cx)
         };
         v_flex()
             .id("history-dock")
@@ -472,7 +480,7 @@ impl Render for HistoryView {
                     })),
             )
             .children(self.history_error.as_ref().map(|error| {
-                note(i18n::couldnt_read_history(error), cx).text_color(cx.theme().danger)
+                file_list_note(i18n::couldnt_read_history(error), cx).text_color(cx.theme().danger)
             }))
             .child(body)
     }

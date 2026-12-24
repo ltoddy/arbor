@@ -3,14 +3,11 @@ use std::path::{Path, PathBuf};
 use git2::{
     Commit, Delta, Diff, DiffDelta, DiffFindOptions, DiffOptions, ErrorCode, Oid, Repository, Sort,
 };
-use gpui_kit::component::diff::DiffFile;
 
-use crate::repository::error::RepositoryError;
-use crate::repository::worktree::changes::{
-    DISPLAY_CONTEXT_LINES, DiffBundle, PATCH_CONTEXT_LINES,
-};
+use crate::repository::DISPLAY_CONTEXT_LINES;
+use crate::repository::worktree::diff_bundle::PatchSource;
 use crate::repository::worktree::{
-    BranchKind, LineStats, Worktree, delta_path, display_patch_buffer, operation_patch_buffer,
+    BranchKind, DiffBundle, LineStats, PATCH_CONTEXT_LINES, RepositoryError, Worktree, delta_path,
     patch_line_stats, status_label,
 };
 
@@ -257,29 +254,20 @@ impl Worktree {
             self.commit_diff(&commit, Some(entry), DISPLAY_CONTEXT_LINES).map_err(|source| {
                 RepositoryError::git("read full commit diff", error_path(), source)
             })?;
-        let Some(ix) = operation_diff.deltas().position(|delta| {
+        let index = operation_diff.deltas().position(|delta| {
             delta.status() == entry.status
                 && delta_path(&delta) == Some(entry.path())
                 && entry
                     .previous_path()
                     .is_none_or(|previous| delta.old_file().path() == Some(previous))
-        }) else {
-            return Ok(DiffBundle::new(Vec::new(), String::new(), String::new(), None));
-        };
-        let Some(operation_buffer) =
-            operation_patch_buffer(&operation_diff, ix, entry.status, error_path)?
-        else {
-            return Ok(DiffBundle::new(Vec::new(), String::new(), String::new(), None));
-        };
-        let operation_text = patch_text(&operation_buffer, entry);
-
-        let Some(display_buffer) = display_patch_buffer(&display_diff, ix, error_path)? else {
-            return Ok(DiffBundle::new(Vec::new(), String::new(), operation_text, None));
-        };
-        let display_text = patch_text(&display_buffer, entry);
-        let files = DiffFile::parse(&display_text)
-            .map_err(|source| RepositoryError::patch(error_path(), source))?;
-        Ok(DiffBundle::new(files, display_text, operation_text, None))
+        });
+        DiffBundle::collect(
+            &operation_diff,
+            &display_diff,
+            index.map(|index| Ok((index, entry.status))),
+            PatchSource::commit(entry.path(), entry.previous_path()),
+            error_path,
+        )
     }
 
     fn find_commit(&self, id: Oid) -> Result<Commit<'_>, RepositoryError> {
@@ -417,42 +405,4 @@ impl Worktree {
 
 fn commit_author(commit: &Commit<'_>) -> String {
     String::from_utf8_lossy(commit.author().name_bytes()).into_owned()
-}
-
-fn patch_text(buffer: &[u8], entry: &CommitFile) -> String {
-    let decoded;
-    let bytes = if entry.path().to_str().is_none()
-        || entry.previous_path().is_some_and(|path| path.to_str().is_none())
-    {
-        decoded = decode_patch_path_bytes(buffer);
-        &decoded[..]
-    } else {
-        buffer
-    };
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
-fn decode_patch_path_bytes(patch: &[u8]) -> Vec<u8> {
-    let header_end =
-        patch.windows(4).position(|bytes| bytes == b"\n@@ ").map_or(patch.len(), |ix| ix + 1);
-    let (mut header, hunks) = patch.split_at(header_end);
-    let mut decoded = Vec::with_capacity(patch.len());
-    while let Some((&byte, rest)) = header.split_first() {
-        header = rest;
-        if byte == b'\\' {
-            if let [a @ b'2'..=b'3', b @ b'0'..=b'7', c @ b'0'..=b'7', tail @ ..] = rest {
-                decoded.push((*a - b'0') * 64 + (*b - b'0') * 8 + (*c - b'0'));
-                header = tail;
-                continue;
-            }
-            if let Some((&escaped, tail)) = rest.split_first() {
-                decoded.extend([byte, escaped]);
-                header = tail;
-                continue;
-            }
-        }
-        decoded.push(byte);
-    }
-    decoded.extend_from_slice(hunks);
-    decoded
 }

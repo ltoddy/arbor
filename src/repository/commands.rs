@@ -1,6 +1,7 @@
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output, Stdio};
-use std::{fmt, io};
+use std::{fmt, fs, io};
 
 use thiserror::Error;
 
@@ -202,6 +203,31 @@ impl GitWorktree {
             command.env_remove(key);
         }
         command
+    }
+
+    fn literal_command(&self) -> Command {
+        let mut command = self.command();
+        command.arg("--literal-pathspecs");
+        command
+    }
+
+    fn has_exact_path_name(
+        &self,
+        path: impl AsRef<Path>,
+        name: &OsStr,
+        action: &'static str,
+    ) -> Result<bool, CommandError> {
+        let path = path.as_ref();
+        let parent = self.root.join(path.parent().unwrap_or_else(|| Path::new("")));
+        let entries =
+            fs::read_dir(&parent).map_err(|source| CommandError::io(action, &parent, source))?;
+        for entry in entries {
+            let entry = entry.map_err(|source| CommandError::io(action, &parent, source))?;
+            if entry.file_name() == name {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn run(&self, action: &'static str, command: &mut Command) -> Result<Output, CommandError> {

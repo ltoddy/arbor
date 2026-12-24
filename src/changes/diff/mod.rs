@@ -8,7 +8,7 @@ use gpui_kit::component::input::{Enter, Escape, InputEvent, InputState, Search};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _,
+    App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, Window, div,
 };
 
@@ -24,8 +24,8 @@ pub mod tools;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiffTarget {
-    pub path: PathBuf,
-    pub group: Option<ChangeGroup>,
+    path: PathBuf,
+    group: Option<ChangeGroup>,
 }
 
 impl DiffTarget {
@@ -102,8 +102,9 @@ pub struct DiffView {
 impl EventEmitter<DiffChangeApplied> for DiffView {}
 
 impl DiffView {
-    pub fn new(state: Entity<DiffState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mode = state.read(cx).mode();
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mode = DiffMode::Split;
+        let state = cx.new(|cx| DiffState::new([], cx).with_mode(mode).with_context_lines(None));
         let search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n::diff_search_placeholder()));
         let search_subscription =
@@ -163,13 +164,7 @@ impl DiffView {
         self.target = Some(target);
         self.mode = self.state.read(cx).mode();
         let preserved_location = preserve_location.then(|| self.location.clone()).flatten();
-        self.tool_error = None;
-        self.selected_scope = None;
-        self.selection_snapshot = None;
-        self.selected_count = 0;
-        self.current_block = None;
-        self.location = None;
-        self.clear_search_results();
+        self.reset_document_interaction();
 
         let operation_patch = bundle.operation_patch().to_string();
         self.patch = Arc::new(operation_patch);
@@ -245,6 +240,44 @@ impl DiffView {
         }
         self.update_search(cx);
         cx.notify();
+    }
+
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.revision += 1;
+        self.root.clear();
+        self.target = None;
+        self.patch = Arc::default();
+        self.model = None;
+        self.overview = None;
+        self.continuous = None;
+        self.pending_stage_destination = None;
+        self.reset_document_interaction();
+        self.state.update(cx, |state, cx| state.set_files([], cx));
+        cx.notify();
+    }
+
+    fn reset_document_interaction(&mut self) {
+        self.tool_error = None;
+        self.selected_scope = None;
+        self.selection_snapshot = None;
+        self.selected_count = 0;
+        self.current_block = None;
+        self.location = None;
+        self.clear_search_results();
+    }
+
+    pub fn mode(&self, cx: &App) -> DiffMode {
+        self.state.read(cx).mode()
+    }
+
+    pub fn set_mode(&self, mode: DiffMode, cx: &mut App) {
+        if self.mode(cx) != mode {
+            self.state.update(cx, |state, cx| state.set_mode(mode, cx));
+        }
+    }
+
+    pub fn changed_lines(&self, cx: &App) -> usize {
+        self.state.read(cx).files().iter().map(|file| file.additions() + file.deletions()).sum()
     }
 
     pub fn read_only(&self) -> bool {

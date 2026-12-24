@@ -19,8 +19,7 @@ pub struct CommitGraph {
 }
 
 impl CommitGraph {
-    pub fn new(commits: &[CommitEntry], visible: &[usize]) -> Self {
-        let commits = visible.iter().map(|&ix| &commits[ix]);
+    pub fn new<'a>(commits: impl Iterator<Item = &'a CommitEntry> + Clone) -> Self {
         let visible_ids: HashSet<_> = commits.clone().map(CommitEntry::id).collect();
         let mut active = ActiveLanes::default();
         let mut lanes = 0;

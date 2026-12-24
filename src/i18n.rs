@@ -1,6 +1,5 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gpui_kit::App;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
@@ -44,13 +43,6 @@ impl Language {
             Self::English => "language-en",
         }
     }
-}
-
-pub fn apply(language: Language, cx: &mut App) {
-    language.activate();
-    #[cfg(target_os = "macos")]
-    crate::setup_app_menu(cx);
-    cx.refresh_windows();
 }
 
 macro_rules! messages {

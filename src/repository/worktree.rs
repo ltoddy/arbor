@@ -2,19 +2,23 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use git2::{
-    Buf, Delta, Diff, DiffDelta, Patch, Reference, Repository, RepositoryOpenFlags, StatusOptions,
-    Statuses,
+    Delta, Diff, DiffDelta, ErrorCode, Patch, Reference, Repository, RepositoryOpenFlags,
+    StatusOptions, Statuses,
 };
-
-use crate::repository::error::RepositoryError;
+use gpui_kit::component::diff::DiffParseError;
+use thiserror::Error;
 
 mod changes;
+mod diff_bundle;
 mod history;
 mod watch;
 
-pub use self::changes::{ChangeGroup, DiffBundle, FileChange, RepositorySnapshot};
+pub use self::changes::{ChangeGroup, FileChange, RepositorySnapshot};
+pub use self::diff_bundle::{DISPLAY_CONTEXT_LINES, DiffBundle};
 pub use self::history::{CommitDetails, CommitEntry, CommitFile, History, RefEntry, WorktreeEntry};
 pub use self::watch::{RepositoryWatch, WatchChanges};
+
+const PATCH_CONTEXT_LINES: u32 = 3;
 
 pub struct Worktree {
     repository: Repository,
@@ -22,6 +26,10 @@ pub struct Worktree {
 }
 
 impl Worktree {
+    fn new(repository: Repository, root: PathBuf) -> Self {
+        Self { repository, root }
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -34,26 +42,29 @@ impl Worktree {
     }
 
     pub fn discover(path: impl AsRef<Path>) -> Result<Self, RepositoryError> {
+        let path = path.as_ref();
         let mut path = absolute_path(path)?;
         let repository =
             Repository::open_ext(&path, RepositoryOpenFlags::CROSS_FS, [] as [&Path; 0])
                 .map_err(|source| RepositoryError::discovery(std::mem::take(&mut path), source))?;
         let root =
             repository.workdir().ok_or_else(|| RepositoryError::no_worktree(path))?.to_owned();
-        Ok(Self { repository, root })
+        Ok(Self::new(repository, root))
     }
 
     pub fn open(root: impl AsRef<Path>) -> Result<Self, RepositoryError> {
+        let root = root.as_ref();
         let mut root = absolute_path(root)?;
         let repository =
             Repository::open_ext(&root, RepositoryOpenFlags::NO_SEARCH, [] as [&Path; 0]).map_err(
                 |source| RepositoryError::git("open repository", std::mem::take(&mut root), source),
             )?;
-        Ok(Self { repository, root })
+        Ok(Self::new(repository, root))
     }
 }
 
 pub fn check_worktree(path: impl AsRef<Path>) -> Result<(), RepositoryError> {
+    let path = path.as_ref();
     Worktree::discover(path).map(|_| ())
 }
 
@@ -179,38 +190,67 @@ fn patch_line_stats(diff: &Diff<'_>, index: usize) -> Option<LineStats> {
     Some(LineStats::new(additions, deletions))
 }
 
-fn operation_patch_buffer(
-    diff: &Diff<'_>,
-    index: usize,
-    status: Delta,
-    error_path: impl Fn() -> PathBuf,
-) -> Result<Option<Buf>, RepositoryError> {
-    let Some(mut patch) = Patch::from_diff(diff, index)
-        .map_err(|source| RepositoryError::git("build patch", error_path(), source))?
-    else {
-        return Ok(None);
-    };
-    if status == Delta::Typechange && patch.num_hunks() == 0 {
-        return Ok(None);
-    }
-    patch
-        .to_buf()
-        .map(Some)
-        .map_err(|source| RepositoryError::git("format patch", error_path(), source))
+#[derive(Debug, Error)]
+pub enum RepositoryError {
+    #[error("cannot resolve path '{path}': {source}")]
+    Absolute {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("cannot {action} at '{path}': {source}")]
+    Git {
+        action: &'static str,
+        path: PathBuf,
+        #[source]
+        source: git2::Error,
+    },
+    #[error("'{0}' is not in a Git repository")]
+    NotRepository(PathBuf),
+    #[error("'{0}' has no Git working tree")]
+    NoWorktree(PathBuf),
+    #[error("'{0}' has unresolved merge conflicts and cannot be shown as a two-way diff")]
+    Conflict(PathBuf),
+    #[error("cannot read '{0}' from the working tree")]
+    Unreadable(PathBuf),
+    #[error("cannot parse the patch for '{path}': {source}")]
+    Patch {
+        path: PathBuf,
+        #[source]
+        source: DiffParseError,
+    },
 }
 
-fn display_patch_buffer(
-    diff: &Diff<'_>,
-    index: usize,
-    error_path: impl Fn() -> PathBuf,
-) -> Result<Option<Buf>, RepositoryError> {
-    let Some(mut patch) = Patch::from_diff(diff, index)
-        .map_err(|source| RepositoryError::git("build full patch", error_path(), source))?
-    else {
-        return Ok(None);
-    };
-    patch
-        .to_buf()
-        .map(Some)
-        .map_err(|source| RepositoryError::git("format full patch", error_path(), source))
+impl RepositoryError {
+    fn discovery(path: impl Into<PathBuf>, source: git2::Error) -> Self {
+        if source.code() == ErrorCode::NotFound {
+            Self::NotRepository(path.into())
+        } else {
+            Self::git("discover repository", path, source)
+        }
+    }
+
+    fn absolute(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
+        Self::Absolute { path: path.into(), source }
+    }
+
+    fn git(action: &'static str, path: impl Into<PathBuf>, source: git2::Error) -> Self {
+        Self::Git { action, path: path.into(), source }
+    }
+
+    fn no_worktree(path: impl Into<PathBuf>) -> Self {
+        Self::NoWorktree(path.into())
+    }
+
+    fn conflict(path: impl Into<PathBuf>) -> Self {
+        Self::Conflict(path.into())
+    }
+
+    fn unreadable(path: impl Into<PathBuf>) -> Self {
+        Self::Unreadable(path.into())
+    }
+
+    fn patch(path: impl Into<PathBuf>, source: DiffParseError) -> Self {
+        Self::Patch { path: path.into(), source }
+    }
 }

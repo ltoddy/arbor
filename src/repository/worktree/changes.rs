@@ -1,18 +1,14 @@
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 
 use git2::{Delta, Diff, DiffDelta, DiffFindOptions, DiffOptions, ErrorCode, FileMode};
-use gpui_kit::component::diff::DiffFile;
 
-use crate::repository::error::RepositoryError;
+use crate::repository::DISPLAY_CONTEXT_LINES;
+use crate::repository::worktree::diff_bundle::PatchSource;
 use crate::repository::worktree::{
-    BranchKind, LineStats, Worktree, change_statuses, collect_diff_stats, delta_path,
-    display_patch_buffer, operation_patch_buffer, status_label,
+    BranchKind, DiffBundle, LineStats, PATCH_CONTEXT_LINES, RepositoryError, Worktree,
+    change_statuses, collect_diff_stats, delta_path, status_label,
 };
-
-pub const PATCH_CONTEXT_LINES: u32 = 3;
-pub const DISPLAY_CONTEXT_LINES: u32 = 1_000_000;
 
 type LineStatsMap = HashMap<PathBuf, LineStats>;
 
@@ -75,41 +71,6 @@ pub struct FileChange {
     previous_path: Option<PathBuf>,
     stats: LineStats,
     is_gitlink: bool,
-}
-
-#[derive(Clone)]
-pub struct DiffBundle {
-    files: Vec<DiffFile>,
-    display_patch: String,
-    operation_patch: String,
-    fingerprint: Option<u64>,
-}
-
-impl DiffBundle {
-    pub fn new(
-        files: Vec<DiffFile>,
-        display_patch: String,
-        operation_patch: String,
-        fingerprint: Option<u64>,
-    ) -> Self {
-        Self { files, display_patch, operation_patch, fingerprint }
-    }
-
-    pub fn files(&self) -> &[DiffFile] {
-        &self.files
-    }
-
-    pub fn display_patch(&self) -> &str {
-        &self.display_patch
-    }
-
-    pub fn operation_patch(&self) -> &str {
-        &self.operation_patch
-    }
-
-    pub fn fingerprint(&self) -> Option<u64> {
-        self.fingerprint
-    }
 }
 
 impl FileChange {
@@ -266,41 +227,28 @@ impl Worktree {
         let display_diff = self
             .diff_change(change, DISPLAY_CONTEXT_LINES)
             .map_err(|source| RepositoryError::git("read full diff", error_path(), source))?;
-        let mut files = Vec::new();
-        let mut operation_patch = String::new();
-        let mut display_patch = String::new();
-        let mut fingerprint = DefaultHasher::new();
-        for (ix, delta) in operation_diff.deltas().enumerate() {
+        let deltas = operation_diff.deltas().enumerate().filter_map(|(index, delta)| {
             if delta_path(&delta) != Some(change.path()) {
-                continue;
+                return None;
             }
             let status = delta.status();
-            check_diff_status(status, error_path)?;
+            if let Err(error) = check_diff_status(status, error_path) {
+                return Some(Err(error));
+            }
             if let Some(previous_path) = change.previous_path()
                 && (status != Delta::Renamed || delta.old_file().path() != Some(previous_path))
             {
-                continue;
+                return None;
             }
-            let Some(buffer) = operation_patch_buffer(&operation_diff, ix, status, error_path)?
-            else {
-                continue;
-            };
-            let operation_text = String::from_utf8_lossy(&buffer);
-            operation_text.hash(&mut fingerprint);
-            operation_patch.push_str(&operation_text);
-
-            let Some(display_buffer) = display_patch_buffer(&display_diff, ix, error_path)? else {
-                continue;
-            };
-            let display_text = String::from_utf8_lossy(&display_buffer);
-            display_text.hash(&mut fingerprint);
-            display_patch.push_str(&display_text);
-            files.extend(
-                DiffFile::parse(&display_text)
-                    .map_err(|source| RepositoryError::patch(error_path(), source))?,
-            );
-        }
-        Ok(DiffBundle::new(files, display_patch, operation_patch, Some(fingerprint.finish())))
+            Some(Ok((index, status)))
+        });
+        DiffBundle::collect(
+            &operation_diff,
+            &display_diff,
+            deltas,
+            PatchSource::changes(),
+            error_path,
+        )
     }
 
     fn diff_change(

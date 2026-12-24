@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use git2::{Delta, Oid};
 use gpui_kit::component::button::Button;
-use gpui_kit::component::diff::{DiffMode, DiffSide, DiffState};
+use gpui_kit::component::diff::{DiffMode, DiffSide};
 use gpui_kit::component::list::{List, ListEvent, ListState};
 use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::spinner::Spinner;
@@ -56,7 +56,6 @@ pub struct ChangesView {
     _history_subscription: Subscription,
     _commit_subscription: Subscription,
     files: Entity<ListState<FileList>>,
-    diff: Entity<DiffState>,
     diff_view: Entity<DiffView>,
     preferred_diff_mode: DiffMode,
     focus: FocusHandle,
@@ -88,11 +87,8 @@ impl OpeningRepository {
 impl ChangesView {
     pub fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let files = FileList::state(window, cx);
-        let preferred_diff_mode = DiffMode::Split;
-        let diff = cx.new(|cx| {
-            DiffState::new([], cx).with_mode(preferred_diff_mode).with_context_lines(None)
-        });
-        let diff_view = cx.new(|cx| DiffView::new(diff.clone(), window, cx));
+        let diff_view = cx.new(|cx| DiffView::new(window, cx));
+        let preferred_diff_mode = diff_view.read(cx).mode(cx);
         let diff_subscription = cx.subscribe_in(
             &diff_view,
             window,
@@ -168,7 +164,6 @@ impl ChangesView {
             _history_subscription: history_subscription,
             _commit_subscription: commit_subscription,
             files,
-            diff,
             diff_view,
             preferred_diff_mode,
             focus,
@@ -383,8 +378,7 @@ impl ChangesView {
         }
         if self.repository_root() != Some(opening.root.as_path()) {
             self.watch_task = None;
-            self.patch_task = None;
-            self.patch_status = PatchStatus::default();
+            self.clear_patch(cx);
             self.historical_diff = None;
             self.selected = None;
             self.advance_after_index = None;
@@ -395,7 +389,6 @@ impl ChangesView {
                 cx.notify();
             });
             self.commit_panel.update(cx, |panel, cx| panel.clear_repository(window, cx));
-            self.diff.update(cx, |state, cx| state.set_files([], cx));
         }
         self.history.update(cx, |history, cx| history.load(&opening.root, window, cx));
         self.opening = Some(opening);
@@ -497,9 +490,7 @@ impl ChangesView {
         self.historical_diff = None;
         let Some(file) = &self.selected else {
             if !same_repository || selection_changed {
-                self.patch_task = None;
-                self.patch_status = PatchStatus::default();
-                self.diff.update(cx, |state, cx| state.set_files([], cx));
+                self.clear_patch(cx);
             }
             return;
         };
@@ -603,9 +594,15 @@ impl ChangesView {
         } else {
             self.preferred_diff_mode
         };
-        if self.diff.read(cx).mode() != mode {
-            self.diff.update(cx, |diff, cx| diff.set_mode(mode, cx));
+        if self.diff_view.read(cx).mode(cx) != mode {
+            self.diff_view.update(cx, |view, cx| view.set_mode(mode, cx));
         }
+    }
+
+    fn clear_patch(&mut self, cx: &mut Context<Self>) {
+        self.patch_task = None;
+        self.patch_status = PatchStatus::default();
+        self.diff_view.update(cx, DiffView::clear);
     }
 
     fn load_patch(

@@ -1,7 +1,6 @@
 use crate::i18n;
-use crate::repository::diff_patch::block::build_blocks;
 use crate::repository::diff_patch::error::{PartialPatchError, PatchError, Result};
-use crate::repository::diff_patch::{DiffPatch, PatchHunk, SourceLine};
+use crate::repository::diff_patch::{DiffPatch, PatchHunk, SourceLine, build_blocks};
 
 impl DiffPatch {
     pub fn parse(raw: impl AsRef<str>) -> Result<Self> {

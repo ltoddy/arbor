@@ -1,47 +1,38 @@
-use std::path::PathBuf;
-
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::{DialogFooter, DialogId};
-use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::searchable_list::SearchableListDelegate;
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, WindowExt as _,
-    h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Subscription, Window, div,
 };
 
-#[cfg(target_os = "macos")]
-use crate::Quit;
-use crate::changes::{OpenRepository, RefreshChanges, ToggleChangesSidebar, ToggleHistoryPanel};
+use crate::desktop_commands;
 use crate::i18n::{self, Language};
+use crate::settings::SettingsView;
 use crate::settings::store::{
     Appearance, DEFAULT_DIFF_SIZE, DEFAULT_INTERFACE_SIZE, DIFF_SIZES, INTERFACE_SIZES, Preferences,
 };
-use crate::settings::{OpenSettings, Settings, commit, discard_preview, preview};
 
-pub struct SettingsView {
-    dialog: Option<DialogId>,
-    appearance: Appearance,
-    language: Language,
+pub struct FontFields {
     interface_font: Entity<FontSelect>,
     interface_size: Entity<FontSizeSelect>,
     diff_font: Entity<FontSelect>,
     diff_size: Entity<FontSizeSelect>,
     _subscriptions: [Subscription; 4],
-    wrap_diff_lines: bool,
-    last_repository: Option<PathBuf>,
-    saving: bool,
-    message: Option<String>,
 }
 
-impl SettingsView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+impl FontFields {
+    pub fn new(
+        preferences: &Preferences,
+        window: &mut Window,
+        cx: &mut Context<SettingsView>,
+    ) -> Self {
         let fonts = cx.text_system().all_font_names();
         let choices: Vec<_> = std::iter::once(FontChoice::new(None))
             .chain(
@@ -51,137 +42,49 @@ impl SettingsView {
                     .map(|name| FontChoice::new(Some(name))),
             )
             .collect();
-        let settings = cx.global::<Settings>();
-        let preferences = &settings.preferences;
-        let message = settings.load_error.as_ref().map(i18n::load_settings_failed);
         let interface = font_index(&choices, preferences.interface_font());
         let diff = font_index(&choices, preferences.diff_font());
-        let interface_size = preferences.interface_font_size();
-        let diff_size = preferences.diff_font_size();
-        let appearance = preferences.appearance();
-        let language = preferences.language();
-        let wrap_diff_lines = preferences.wrap_diff_lines();
-        let last_repository = preferences.last_repository().map(|path| path.to_path_buf());
         let interface_font = font_select(choices.clone(), interface, window, cx);
         let diff_font = font_select(choices, diff, window, cx);
-        let interface_size = font_size_select(&INTERFACE_SIZES, interface_size, window, cx);
-        let diff_size = font_size_select(&DIFF_SIZES, diff_size, window, cx);
+        let interface_size =
+            font_size_select(&INTERFACE_SIZES, preferences.interface_font_size(), window, cx);
+        let diff_size = font_size_select(&DIFF_SIZES, preferences.diff_font_size(), window, cx);
         let subscriptions = [
             Self::subscribe_to_preview(&interface_font, cx),
             Self::subscribe_to_preview(&interface_size, cx),
             Self::subscribe_to_preview(&diff_font, cx),
             Self::subscribe_to_preview(&diff_size, cx),
         ];
-        Self {
-            dialog: None,
-            appearance,
-            language,
-            interface_font,
-            interface_size,
-            diff_font,
-            diff_size,
-            _subscriptions: subscriptions,
-            wrap_diff_lines,
-            last_repository,
-            saving: false,
-            message,
-        }
+        Self { interface_font, interface_size, diff_font, diff_size, _subscriptions: subscriptions }
     }
 
-    pub fn set_dialog(&mut self, dialog: DialogId) {
-        self.dialog = Some(dialog);
-    }
-
-    pub fn is_saving(&self) -> bool {
-        self.saving
-    }
-
-    fn preferences(&self, cx: &App) -> Preferences {
-        let mut preferences = Preferences::new(
-            self.appearance,
-            self.language,
+    pub fn read_into(&self, preferences: &mut Preferences, cx: &App) {
+        preferences.set_interface_font(
             self.interface_font.read(cx).selected_value().cloned().flatten(),
             self.interface_size
                 .read(cx)
                 .selected_value()
                 .copied()
                 .unwrap_or(DEFAULT_INTERFACE_SIZE),
+        );
+        preferences.set_diff_font(
             self.diff_font.read(cx).selected_value().cloned().flatten(),
             self.diff_size.read(cx).selected_value().copied().unwrap_or(DEFAULT_DIFF_SIZE),
-            self.wrap_diff_lines,
         );
-        preferences.set_last_repository(self.last_repository.clone());
-        preferences
     }
 
     fn subscribe_to_preview<D: SearchableListDelegate>(
         select: &Entity<SelectState<D>>,
-        cx: &mut Context<Self>,
+        cx: &mut Context<SettingsView>,
     ) -> Subscription {
         cx.subscribe(select, |this, _, _: &SelectEvent<D>, cx| this.preview(cx))
     }
+}
 
-    fn preview(&self, cx: &mut App) {
-        if !self.saving {
-            preview(self.preferences(cx), cx);
-        }
-    }
-
-    fn change_language(&mut self, language: Language, window: &Window, cx: &mut Context<Self>) {
-        if self.language == language {
-            return;
-        }
-        self.language = language;
-        let preferences = self.preferences(cx);
-        preview(preferences.clone(), cx);
-        Self::persist(preferences, SaveKind::language_change(), window, cx);
-    }
-
-    pub fn save(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.saving {
-            return;
-        }
-        let preferences = self.preferences(cx);
-        self.saving = true;
-        self.message = None;
-        Self::persist(preferences, SaveKind::explicit(), window, cx);
-        cx.notify();
-    }
-
-    fn persist(preferences: Preferences, kind: SaveKind, window: &Window, cx: &mut Context<Self>) {
-        let store = cx.global::<Settings>().store.clone();
-        let write =
-            cx.background_spawn(async move { store.save(&preferences).map(|()| preferences) });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = write.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                let is_explicit = matches!(kind, SaveKind::Explicit);
-                if is_explicit {
-                    this.saving = false;
-                }
-                match result {
-                    Ok(preferences) => {
-                        let language_changed = commit(preferences, cx);
-                        if is_explicit && let Some(id) = this.dialog {
-                            window.close_dialog_by_id(id, cx);
-                        }
-                        if language_changed {
-                            cx.dispatch_action(&RefreshChanges::new());
-                        }
-                    },
-                    Err(error) => {
-                        this.message = Some(i18n::save_settings_failed(error));
-                    },
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
+impl SettingsView {
     fn render_language(&self, cx: &Context<Self>) -> impl IntoElement {
         let language_selected =
-            Language::ALL.iter().position(|language| *language == self.language);
+            Language::ALL.iter().position(|language| *language == self.draft.language());
         field(
             i18n::language(),
             RadioGroup::horizontal("settings-language")
@@ -198,7 +101,7 @@ impl SettingsView {
     }
 
     fn render_appearance(&self, cx: &Context<Self>) -> impl IntoElement {
-        let selected = Appearance::ALL.iter().position(|mode| *mode == self.appearance);
+        let selected = Appearance::ALL.iter().position(|mode| *mode == self.draft.appearance());
         field(
             i18n::theme(),
             RadioGroup::horizontal("theme")
@@ -209,9 +112,7 @@ impl SettingsView {
                 )
                 .on_change(cx.listener(|this, ix: &usize, _, cx| {
                     if let Some(mode) = Appearance::ALL.get(*ix) {
-                        this.appearance = *mode;
-                        this.preview(cx);
-                        cx.notify();
+                        this.change_appearance(*mode, cx);
                     }
                 })),
         )
@@ -219,19 +120,23 @@ impl SettingsView {
 
     fn render_interface_grid(&self) -> impl IntoElement {
         font_grid(
-            self.render_font_field("interface-font", i18n::interface_font(), &self.interface_font),
+            self.render_font_field(
+                "interface-font",
+                i18n::interface_font(),
+                &self.fonts.interface_font,
+            ),
             self.render_font_field(
                 "interface-font-size",
                 i18n::interface_font_size(),
-                &self.interface_size,
+                &self.fonts.interface_size,
             ),
         )
     }
 
     fn render_diff_grid(&self) -> impl IntoElement {
         font_grid(
-            self.render_font_field("diff-font", i18n::diff_font(), &self.diff_font),
-            self.render_font_field("diff-font-size", i18n::diff_font_size(), &self.diff_size),
+            self.render_font_field("diff-font", i18n::diff_font(), &self.fonts.diff_font),
+            self.render_font_field("diff-font-size", i18n::diff_font_size(), &self.fonts.diff_size),
         )
     }
 
@@ -250,37 +155,14 @@ impl SettingsView {
     fn render_wrap_switch(&self, cx: &Context<Self>) -> impl IntoElement {
         Switch::new("wrap-diff-lines")
             .label(i18n::wrap_diff_lines())
-            .checked(self.wrap_diff_lines)
+            .checked(self.draft.wrap_diff_lines())
             .disabled(self.saving)
             .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                this.wrap_diff_lines = *checked;
-                this.preview(cx);
-                cx.notify();
+                this.change_wrap(*checked, cx);
             }))
     }
 
     fn render_shortcuts(window: &Window, cx: &App) -> impl IntoElement {
-        let shortcuts = [
-            (
-                i18n::open_repository_menu(),
-                Kbd::global_binding_for_action(&OpenRepository::new(), window),
-            ),
-            (
-                i18n::refresh_changes_menu(),
-                Kbd::global_binding_for_action(&RefreshChanges::new(), window),
-            ),
-            (i18n::menu_settings(), Kbd::global_binding_for_action(&OpenSettings::new(), window)),
-            (
-                i18n::toggle_changes_sidebar(),
-                Kbd::global_binding_for_action(&ToggleChangesSidebar::new(), window),
-            ),
-            (
-                i18n::toggle_history_panel(),
-                Kbd::global_binding_for_action(&ToggleHistoryPanel::new(), window),
-            ),
-            #[cfg(target_os = "macos")]
-            (i18n::quit_arbor(), Kbd::global_binding_for_action(&Quit::new(), window)),
-        ];
         v_flex()
             .gap_1p5()
             .pt_2p5()
@@ -288,14 +170,8 @@ impl SettingsView {
             .border_color(cx.theme().border)
             .text_sm()
             .child(div().font_semibold().child(i18n::keyboard_shortcuts()))
-            .children(shortcuts.into_iter().filter_map(|(label, binding)| {
-                binding.map(|key| {
-                    h_flex()
-                        .gap_3()
-                        .justify_between()
-                        .child(div().min_w_0().child(label))
-                        .child(key)
-                })
+            .children(desktop_commands::shortcuts(window).map(|(label, key)| {
+                h_flex().gap_3().justify_between().child(div().min_w_0().child(label)).child(key)
             }))
     }
 
@@ -312,12 +188,7 @@ impl SettingsView {
                 Button::new("cancel-settings")
                     .label(i18n::cancel())
                     .disabled(self.saving)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if let Some(id) = this.dialog {
-                            discard_preview(cx);
-                            window.close_dialog_by_id(id, cx);
-                        }
-                    })),
+                    .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
             )
             .child(
                 Button::new("save-settings")
@@ -341,21 +212,6 @@ impl Render for SettingsView {
             .child(Self::render_shortcuts(window, cx))
             .children(self.render_error(cx))
             .child(self.render_footer(cx))
-    }
-}
-
-enum SaveKind {
-    LanguageChange,
-    Explicit,
-}
-
-impl SaveKind {
-    fn language_change() -> Self {
-        Self::LanguageChange
-    }
-
-    fn explicit() -> Self {
-        Self::Explicit
     }
 }
 
