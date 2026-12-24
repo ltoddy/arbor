@@ -13,6 +13,8 @@ pub enum GitOperationError {
     AmbiguousFileChanges,
     #[error("{}", i18n::wrong_change_group())]
     InvalidActionGroup,
+    #[error("{}", i18n::patch_failed())]
+    InvalidDiscardScope,
     #[error("{}", i18n::stale_diff())]
     StaleDiff,
     #[error("{}", i18n::changed_before_apply())]
@@ -94,6 +96,10 @@ impl GitOperationError {
 
     pub fn invalid_action_group() -> Self {
         Self::InvalidActionGroup
+    }
+
+    pub fn invalid_discard_scope() -> Self {
+        Self::InvalidDiscardScope
     }
 
     pub fn stale_diff() -> Self {

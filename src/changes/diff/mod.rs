@@ -15,7 +15,7 @@ use gpui_kit::{
 use self::continuous::document::ContinuousDocument;
 use self::continuous::{ContinuousDiff, ContinuousSelection};
 use self::overview::UnifiedOverview;
-use crate::repository::{ChangeGroup, DiffBundle, DiffPatch};
+use crate::repository::{ChangeGroup, DiffAction, DiffBundle, DiffPatch};
 use crate::{i18n, theme};
 
 pub mod continuous;
@@ -36,13 +36,13 @@ impl DiffTarget {
 
 #[derive(Clone, Debug)]
 pub enum DiffViewEvent {
-    IndexChanged { root: PathBuf, path: PathBuf, group: ChangeGroup },
+    Changed { root: PathBuf, path: PathBuf, group: ChangeGroup, action: DiffAction },
     FileIndexRequested { path: PathBuf, group: ChangeGroup },
 }
 
 impl DiffViewEvent {
-    pub fn index_changed(root: PathBuf, path: PathBuf, group: ChangeGroup) -> Self {
-        Self::IndexChanged { root, path, group }
+    pub fn changed(root: PathBuf, path: PathBuf, group: ChangeGroup, action: DiffAction) -> Self {
+        Self::Changed { root, path, group, action }
     }
 
     pub fn file_index_requested(path: PathBuf, group: ChangeGroup) -> Self {
@@ -75,6 +75,7 @@ pub struct DiffView {
     matches: Vec<DiffLinePosition>,
     match_index: Option<usize>,
     write_task: Option<Task<()>>,
+    writes_blocked: bool,
 }
 
 impl EventEmitter<DiffViewEvent> for DiffView {}
@@ -118,6 +119,7 @@ impl DiffView {
             matches: Vec::new(),
             match_index: None,
             write_task: None,
+            writes_blocked: false,
         }
     }
 

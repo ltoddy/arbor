@@ -79,21 +79,23 @@ fn validate_target_path(
     let root = root.as_ref();
     let path = path.as_ref();
     validate_relative_path(path)?;
-    let gitdir = fs::canonicalize(repository.path()).map_err(|source| {
-        GitOperationError::io(i18n::resolve_metadata(), repository.path(), source)
-    })?;
+    let final_target = root.join(path);
+    for directory in [repository.path(), repository.commondir()] {
+        let gitdir = fs::canonicalize(directory)
+            .map_err(|source| GitOperationError::io(i18n::resolve_metadata(), directory, source))?;
+        if final_target.starts_with(gitdir) {
+            return Err(GitOperationError::metadata_target());
+        }
+    }
     let mut target = root.to_owned();
     for component in path.components() {
         target.push(component);
-        if target.starts_with(&gitdir) {
-            return Err(GitOperationError::metadata_target());
-        }
         match fs::symlink_metadata(&target) {
             Ok(metadata) => {
                 if metadata.file_type().is_symlink() {
                     return Err(GitOperationError::symlink_target());
                 }
-                if target != root.join(path) {
+                if target != final_target {
                     if !metadata.is_dir() {
                         return Err(GitOperationError::non_directory_ancestor());
                     }

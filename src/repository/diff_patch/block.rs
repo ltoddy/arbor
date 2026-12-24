@@ -1,4 +1,4 @@
-use crate::repository::diff_patch::{LineSelection, PatchScope, SourceLine};
+use crate::repository::diff_patch::{PatchScope, SourceLine};
 
 #[derive(Clone, Copy, Debug)]
 pub struct ChangeBlock {
@@ -31,7 +31,7 @@ impl ChangeBlock {
     }
 
     pub fn scope(&self) -> PatchScope {
-        PatchScope::lines(LineSelection::new(self.range.0..=self.range.1))
+        PatchScope::block(self.index)
     }
 
     pub fn contains(&self, position: usize) -> bool {
@@ -45,16 +45,16 @@ impl ChangeBlock {
 
 pub fn build_blocks(lines: &[SourceLine]) -> Vec<ChangeBlock> {
     let mut blocks: Vec<ChangeBlock> = Vec::new();
-    let mut open = false;
+    let mut open_hunk = None;
     for line in lines {
         if !line.is_changed() {
-            open = false;
+            open_hunk = None;
             continue;
         }
-        if !open {
+        if open_hunk != Some(line.hunk) {
             let start = line.position();
             blocks.push(ChangeBlock::new(blocks.len(), None, None, (start, start)));
-            open = true;
+            open_hunk = Some(line.hunk);
         }
         if let Some(block) = blocks.last_mut() {
             block.original = block.original.or(line.original_line());

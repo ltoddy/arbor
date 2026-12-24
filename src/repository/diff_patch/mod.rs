@@ -97,6 +97,7 @@ impl LineSelection {
 pub enum PatchScope {
     File,
     Lines(LineSelection),
+    Block(usize),
 }
 
 impl PatchScope {
@@ -106,6 +107,10 @@ impl PatchScope {
 
     pub fn lines(selection: LineSelection) -> Self {
         Self::Lines(selection)
+    }
+
+    pub fn block(index: usize) -> Self {
+        Self::Block(index)
     }
 }
 
@@ -197,6 +202,7 @@ pub struct DiffPatch {
     source_lines: Vec<SourceLine>,
     blocks: Vec<ChangeBlock>,
     partial_error: Option<PartialPatchError>,
+    modified_text: bool,
 }
 
 impl DiffPatch {
@@ -208,6 +214,7 @@ impl DiffPatch {
             source_lines: Vec::new(),
             blocks: Vec::new(),
             partial_error: None,
+            modified_text: false,
         }
     }
 
@@ -217,6 +224,10 @@ impl DiffPatch {
 
     pub fn blocks(&self) -> &[ChangeBlock] {
         &self.blocks
+    }
+
+    pub fn is_block_discardable(&self) -> bool {
+        self.modified_text && self.partial_error.is_none() && !self.blocks.is_empty()
     }
 
     pub fn partial_error(&self) -> Option<String> {

@@ -1,21 +1,24 @@
 use std::fmt::Display;
 use std::mem;
+use std::path::Path;
 
-use gpui_kit::component::button::{Button, ButtonGroup};
+use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant};
+use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::diff::{DiffMode, DiffSide};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _, StyledExt as _,
-    h_flex, v_flex,
+    WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
+    App, AppContext as _, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
 };
 
 use crate::changes::path::diff_path;
 use crate::changes::view::ChangesView;
-use crate::repository::ChangeGroup;
+use crate::repository::{ChangeGroup, FileChange, GitWorktree};
 use crate::{i18n, theme};
 
 #[derive(Default)]
@@ -83,24 +86,24 @@ impl ChangesView {
     ) -> impl IntoElement + use<> {
         let surface = theme::editor_surface(cx);
         let panel = theme::panel(surface).id("diff-panel").test_support();
-        let selection: Option<(SharedString, SharedString, SharedString)> =
-            if let Some((id, file)) = &self.historical_diff {
-                let hash = id.to_string();
-                Some((
-                    diff_path(file.path(), file.previous_path()),
-                    i18n::parent().into(),
-                    i18n::commit_short(&hash[..8]).into(),
-                ))
-            } else {
-                self.selected.as_ref().map(|file| {
-                    let (original, modified) = match file.group() {
-                        ChangeGroup::Staged => ("HEAD", i18n::staging_area()),
-                        ChangeGroup::Unstaged => (i18n::staging_area(), i18n::working_tree()),
-                    };
-                    (diff_path(file.path(), file.previous_path()), original.into(), modified.into())
-                })
-            };
-        let Some((path, original, modified)) = selection else {
+        let selection = if let Some((id, file)) = &self.historical_diff {
+            let hash = id.to_string();
+            Some((
+                file.path(),
+                file.previous_path(),
+                i18n::parent(),
+                i18n::commit_short(&hash[..8]).into(),
+            ))
+        } else {
+            self.selected.as_ref().map(|file| {
+                let (original, modified) = match file.group() {
+                    ChangeGroup::Staged => ("HEAD", i18n::staging_area()),
+                    ChangeGroup::Unstaged => (i18n::staging_area(), i18n::working_tree()),
+                };
+                (file.path(), file.previous_path(), original, SharedString::new_static(modified))
+            })
+        };
+        let Some((path, previous_path, original, modified)) = selection else {
             let (title, message) = if self.show_repository_progress() {
                 (i18n::reading_repository(), "")
             } else if self.repository.is_some() {
@@ -129,14 +132,27 @@ impl ChangesView {
                     .into_any_element()
             },
         };
+        let status_bar = self.diff_status_bar(path, previous_path, cx);
         panel
             .child(self.diff_toolbar(cx))
             .child(self.versions(original, modified, cx))
             .child(div().flex_1().min_w_0().min_h_0().child(body))
-            .child(self.diff_status_bar(path, cx))
+            .child(status_bar)
     }
 
-    fn diff_status_bar(&self, path: SharedString, cx: &App) -> Div {
+    fn diff_status_bar(
+        &self,
+        path: impl AsRef<Path>,
+        previous_path: Option<&Path>,
+        cx: &App,
+    ) -> Div {
+        let path = path.as_ref();
+        let display = diff_path(path, previous_path);
+        let copy = Clipboard::new(SharedString::from(format!("copy-diff-path:{path:?}")))
+            .accessibility_id("copy-diff-path")
+            .accessibility_label(i18n::copy_file_path())
+            .tooltip(i18n::copy_file_path())
+            .value(path.display().to_string());
         let source = if self.historical_diff.is_some() { i18n::commit() } else { i18n::changes() };
         let selection = self.diff_view.read(cx).selection_status_text();
         h_flex()
@@ -151,16 +167,24 @@ impl ChangesView {
             .text_xs()
             .child(div().flex_shrink_0().text_color(cx.theme().muted_foreground).child(source))
             .child(
-                div()
-                    .id("diff-path")
+                h_flex()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_ellipsis_start()
-                    .font_semibold()
-                    .text_color(cx.theme().foreground)
-                    .child(path.clone())
-                    .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx)),
+                    .gap_1()
+                    .child(
+                        div()
+                            .id("diff-path")
+                            .min_w_0()
+                            .truncate()
+                            .text_ellipsis_start()
+                            .font_semibold()
+                            .text_color(cx.theme().foreground)
+                            .child(display.clone())
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(display.clone()).build(window, cx)
+                            }),
+                    )
+                    .child(copy),
             )
             .children(selection.map(|text| {
                 div().flex_shrink_0().text_color(cx.theme().muted_foreground).child(text)
@@ -179,15 +203,25 @@ impl ChangesView {
             state.files().iter().map(|file| file.additions() + file.deletions()).sum::<usize>();
         let navigable = self.patch_status.is_ready() && differences > 0;
         let block_selector = self.diff_view.update(cx, |view, cx| view.block_selector(cx));
+        let file_commands_busy = self.file_commands_busy(cx);
+        let discard = self.discardable_file().map(|_| {
+            theme::toolbar_button("discard-file", cx)
+                .icon(gpui_kit::assets::IconName::Undo2)
+                .accessibility_label(i18n::discard_file())
+                .tooltip(i18n::discard_file())
+                .disabled(file_commands_busy || self.patch_status.is_loading())
+                .on_click(cx.listener(|this, _, window, cx| this.confirm_discard(window, cx)))
+        });
         let file_index_button = (!read_only).then(|| {
             let stage =
                 self.selected.as_ref().is_some_and(|file| file.group() == ChangeGroup::Unstaged);
             let label = if stage { i18n::stage_file() } else { i18n::unstage_file() };
-            theme::toolbar_button("diff-file-index", cx).label(label).disabled(!navigable).on_click(
-                cx.listener(|this, _, window, cx| {
+            theme::toolbar_button("diff-file-index", cx)
+                .label(label)
+                .disabled(!navigable || file_commands_busy)
+                .on_click(cx.listener(|this, _, window, cx| {
                     this.diff_view.update(cx, |view, cx| view.request_file_index(window, cx));
-                }),
-            )
+                }))
         });
         let controls = if self.missing_diff_side().is_some() {
             div()
@@ -304,7 +338,83 @@ impl ChangesView {
                     .children(navigable.then(|| i18n::changed_lines(differences))),
             )
             .children(file_index_button)
+            .children(discard)
             .child(controls)
+    }
+
+    fn discardable_file(&self) -> Option<&FileChange> {
+        if self.historical_diff.is_some() {
+            return None;
+        }
+        self.selected.as_ref().filter(|file| file.is_discardable())
+    }
+
+    fn confirm_discard(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_commands_busy(cx) || self.patch_status.is_loading() {
+            return;
+        }
+        let (Some(file), Some(repository)) = (self.discardable_file(), &self.repository) else {
+            return;
+        };
+        let root = repository.root().to_owned();
+        let description = file.previous_path().map_or_else(
+            || i18n::discard_confirm_description(file.path().display()),
+            |previous| i18n::discard_rename_description(file.path().display(), previous.display()),
+        );
+        let file = file.clone();
+        let fingerprint = self.patch_status.fingerprint();
+        let owner = cx.weak_entity();
+        window.open_alert_dialog(cx, move |dialog, _, cx| {
+            let owner = owner.clone();
+            let root = root.clone();
+            let file = file.clone();
+            dialog
+                .bg(theme::popup_surface(cx))
+                .confirm()
+                .title(i18n::discard_confirm_title())
+                .description(description.clone())
+                .cancel_text(i18n::cancel())
+                .ok_text(i18n::discard_changes())
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, window, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        if this.file_commands_busy(cx)
+                            || this.patch_status.is_loading()
+                            || this.patch_status.fingerprint() != fingerprint
+                            || this.discardable_file() != Some(&file)
+                            || this.repository.as_ref().is_none_or(|repo| repo.root() != root)
+                        {
+                            window.push_notification(Notification::warning(i18n::stale_diff()), cx);
+                        } else {
+                            this.discard_file(file.clone(), window, cx);
+                        }
+                    });
+                    true
+                })
+        });
+    }
+
+    fn discard_file(&mut self, file: FileChange, window: &Window, cx: &mut Context<Self>) {
+        let Some(repository) = &self.repository else { return };
+        let root = repository.root().to_owned();
+        let command =
+            cx.background_spawn(async move { GitWorktree::open(root)?.discard_unstaged(&file) });
+        self.file_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = command.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.file_task = None;
+                this.refresh(window, cx);
+                if let Err(error) = result {
+                    window.push_notification(
+                        Notification::error(error.to_string())
+                            .title(i18n::discard_failed())
+                            .autohide(false),
+                        cx,
+                    );
+                }
+            });
+        }));
+        self.notify_workspace_changed(cx);
     }
 
     fn versions(

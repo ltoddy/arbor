@@ -9,6 +9,7 @@ use crate::i18n;
 use crate::repository::ChangeGroup;
 use crate::repository::diff_patch::{DiffPatch, PatchDirection, PatchScope};
 
+mod discard;
 mod error;
 mod validate;
 
@@ -63,6 +64,7 @@ impl DiffRequest {
 pub enum DiffAction {
     Stage,
     Unstage,
+    DiscardBlock,
 }
 
 impl DiffAction {
@@ -72,6 +74,10 @@ impl DiffAction {
 
     pub fn unstage() -> Self {
         Self::Unstage
+    }
+
+    pub fn discard_block() -> Self {
+        Self::DiscardBlock
     }
 }
 
@@ -148,9 +154,13 @@ fn execute(
     let expected_patch = expected_patch.as_ref();
     if !matches!(
         (group, action),
-        (ChangeGroup::Unstaged, DiffAction::Stage) | (ChangeGroup::Staged, DiffAction::Unstage)
+        (ChangeGroup::Unstaged, DiffAction::Stage | DiffAction::DiscardBlock)
+            | (ChangeGroup::Staged, DiffAction::Unstage)
     ) {
         return Err(GitOperationError::invalid_action_group());
+    }
+    if action == DiffAction::DiscardBlock && !matches!(scope, PatchScope::Block(_)) {
+        return Err(GitOperationError::invalid_discard_scope());
     }
     let repository = Repository::discover(cwd)
         .map_err(|source| GitOperationError::git(i18n::discover_repo(), cwd, source))?;
@@ -162,6 +172,9 @@ fn execute(
     }
     validate_patch_for_write(current.as_str())?;
     let model = DiffPatch::parse(current.as_str()).map_err(GitOperationError::from)?;
+    if action == DiffAction::DiscardBlock {
+        return discard::discard_block(&repository, &root, path, &model, scope, current.as_str());
+    }
     let direction = if action == DiffAction::Stage {
         PatchDirection::forward()
     } else {

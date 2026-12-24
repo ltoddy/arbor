@@ -2,7 +2,7 @@ use crate::i18n;
 use crate::repository::diff_patch::error::{PatchError, Result};
 use crate::repository::diff_patch::parse::change_prefix;
 use crate::repository::diff_patch::{
-    DiffPatch, LineEndpoint, PatchDirection, PatchScope, SourceLine, SourceSide,
+    DiffPatch, LineEndpoint, PatchDirection, PatchHunk, PatchScope, SourceLine, SourceSide,
 };
 
 impl DiffPatch {
@@ -19,6 +19,11 @@ impl DiffPatch {
     fn validate_scope(&self, scope: &PatchScope) -> Result<()> {
         match scope {
             PatchScope::File => {},
+            PatchScope::Block(index) => {
+                if self.blocks.get(*index).is_none() {
+                    return Err(PatchError::selection_is_outside_the_patch());
+                }
+            },
             PatchScope::Lines(selection) => {
                 if selection.source_range.is_empty() {
                     return Err(PatchError::empty_selection());
@@ -33,9 +38,10 @@ impl DiffPatch {
         Ok(())
     }
 
-    fn includes(scope: &PatchScope, line: &SourceLine) -> bool {
+    fn includes(&self, scope: &PatchScope, line: &SourceLine) -> bool {
         match scope {
             PatchScope::File => true,
+            PatchScope::Block(index) => self.blocks[*index].contains(line.position),
             PatchScope::Lines(selection) => {
                 selection.source_range.contains(&line.position)
                     && match selection.side {
@@ -55,7 +61,7 @@ impl DiffPatch {
     fn count_selected_changes(&self, scope: &PatchScope) -> usize {
         self.source_lines
             .iter()
-            .filter(|line| line.is_changed() && Self::includes(scope, line))
+            .filter(|line| line.is_changed() && self.includes(scope, line))
             .count()
     }
 
@@ -190,7 +196,7 @@ impl DiffPatch {
             let count = remaining.iter().take_while(|line| line.hunk == hunk.index).count();
             let (hunk_lines, rest) = remaining.split_at(count);
             remaining = rest;
-            if !hunk_lines.iter().any(|line| line.is_changed() && Self::includes(scope, line)) {
+            if !hunk_lines.iter().any(|line| line.is_changed() && self.includes(scope, line)) {
                 continue;
             }
             let mut body = String::new();
@@ -199,15 +205,8 @@ impl DiffPatch {
             let mut old_eof = false;
             let mut new_eof = false;
             let append_line = |line: &SourceLine| -> Result<()> {
-                let origin = match (reverse, line.origin) {
-                    (true, '+') => '-',
-                    (true, '-') => '+',
-                    (_, origin) => origin,
-                };
-                let origin = match (origin, Self::includes(scope, line)) {
-                    ('+', false) => return Ok(()),
-                    ('-', false) => ' ',
-                    (origin, _) => origin,
+                let Some(origin) = self.selected_origin(scope, line, direction) else {
+                    return Ok(());
                 };
                 if origin != '+' {
                     if old_eof {
@@ -257,6 +256,92 @@ impl DiffPatch {
         git2::Diff::from_buffer(output.as_bytes())
             .map_err(|source| PatchError::git(i18n::invalid_partial_patch(), source))?;
         Ok(output)
+    }
+
+    fn selected_origin(
+        &self,
+        scope: &PatchScope,
+        line: &SourceLine,
+        direction: PatchDirection,
+    ) -> Option<char> {
+        let origin = match (direction, line.origin) {
+            (PatchDirection::Reverse, '+') => '-',
+            (PatchDirection::Reverse, '-') => '+',
+            (_, origin) => origin,
+        };
+        match (origin, self.includes(scope, line)) {
+            ('+', false) => None,
+            ('-', false) => Some(' '),
+            (origin, _) => Some(origin),
+        }
+    }
+
+    pub fn reverse_block(&self, scope: &PatchScope, worktree: &[u8]) -> Option<Vec<u8>> {
+        let PatchScope::Block(index) = scope else { return None };
+        let block = self.blocks.get(*index)?;
+        let selected = self.source_lines.iter().find(|line| block.contains(line.position))?;
+        let hunk = self.hunks.get(selected.hunk)?;
+        let start = self.source_lines.partition_point(|line| line.hunk < hunk.index);
+        let end = self.source_lines.partition_point(|line| line.hunk <= hunk.index);
+        let lines = &self.source_lines[start..end];
+        self.reverse_block_at(scope, worktree, hunk, lines, false).or_else(|| {
+            let mut endings = worktree
+                .split_inclusive(|&byte| byte == b'\n')
+                .filter(|line| line.ends_with(b"\n"))
+                .peekable();
+            if endings.peek().is_some() && endings.all(|line| line.ends_with(b"\r\n")) {
+                self.reverse_block_at(scope, worktree, hunk, lines, true)
+            } else {
+                None
+            }
+        })
+    }
+
+    fn reverse_block_at(
+        &self,
+        scope: &PatchScope,
+        worktree: &[u8],
+        hunk: &PatchHunk,
+        lines: &[SourceLine],
+        normalized_crlf: bool,
+    ) -> Option<Vec<u8>> {
+        let start = hunk.modified_start.checked_sub(u32::from(hunk.modified_count > 0))?;
+        let mut actual = worktree.split_inclusive(|&byte| byte == b'\n');
+        let offset = (0..start).try_fold(0, |offset, _| Some(offset + actual.next()?.len()))?;
+        let mut end = offset;
+        let mut output = worktree[..offset].to_vec();
+        for line in reverse_hunk_lines(lines) {
+            let Some(origin) = self.selected_origin(scope, line, PatchDirection::reverse()) else {
+                continue;
+            };
+            let content = line.content.as_bytes().strip_suffix(b"\n")?;
+            let ending: &[u8] = if line.no_newline {
+                b""
+            } else if normalized_crlf {
+                b"\r\n"
+            } else {
+                b"\n"
+            };
+            if origin != '+' {
+                let current = actual.next()?;
+                if current.strip_suffix(ending) != Some(content) {
+                    return None;
+                }
+                end += current.len();
+            }
+            if origin != '-' {
+                if !output.is_empty() && !output.ends_with(b"\n") {
+                    return None;
+                }
+                output.extend_from_slice(content);
+                output.extend_from_slice(ending);
+            }
+        }
+        if end < worktree.len() && !output.is_empty() && !output.ends_with(b"\n") {
+            return None;
+        }
+        output.extend_from_slice(&worktree[end..]);
+        Some(output)
     }
 }
 

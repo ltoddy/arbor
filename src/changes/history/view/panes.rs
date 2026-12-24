@@ -1,4 +1,5 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::list::List;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
@@ -151,8 +152,21 @@ impl HistoryView {
                         i18n::relative_time(details.time())
                     )))
                     .child(
-                        metadata_with_tooltip("commit-hash", hash, cx)
-                            .font_family(cx.theme().mono_font_family.clone()),
+                        h_flex()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                metadata_with_tooltip("commit-hash", hash.clone(), cx)
+                                    .min_w_0()
+                                    .font_family(cx.theme().mono_font_family.clone()),
+                            )
+                            .children(self.selected_commit.map(|id| {
+                                Clipboard::new(SharedString::from(format!("copy-commit-hash:{id}")))
+                                    .accessibility_id("copy-commit-hash")
+                                    .accessibility_label(i18n::copy_commit_hash())
+                                    .tooltip(i18n::copy_commit_hash())
+                                    .value(hash)
+                            })),
                     )
                     .child(div().mt_1().text_sm().child(message.to_owned())),
             )

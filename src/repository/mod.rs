@@ -4,7 +4,7 @@ mod diff_patch;
 mod error;
 mod worktree;
 
-pub use self::commands::{CommitMode, GitWorktree, Upstream};
+pub use self::commands::{CommandError, CommitMode, GitWorktree, Upstream};
 pub use self::diff_ops::{DiffAction, DiffRequest};
 pub use self::diff_patch::{
     ChangeBlock, DiffPatch, LineEndpoint, LineSelection, PatchError, PatchScope, SourceSide,

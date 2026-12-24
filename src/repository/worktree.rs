@@ -1,7 +1,10 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use git2::{Buf, Delta, Diff, DiffDelta, Patch, Reference, Repository, RepositoryOpenFlags};
+use git2::{
+    Buf, Delta, Diff, DiffDelta, Patch, Reference, Repository, RepositoryOpenFlags, StatusOptions,
+    Statuses,
+};
 
 use crate::repository::error::RepositoryError;
 
@@ -47,6 +50,18 @@ pub fn check_worktree(path: impl AsRef<Path>) -> Result<(), RepositoryError> {
     Worktree::discover(path).map(|_| ())
 }
 
+pub fn change_statuses(repository: &Repository) -> Result<Statuses<'_>, git2::Error> {
+    let mut options = StatusOptions::new();
+    options
+        .update_index(false)
+        .include_untracked(true)
+        .include_unreadable(true)
+        .recurse_untracked_dirs(true)
+        .renames_head_to_index(true)
+        .renames_index_to_workdir(true);
+    repository.statuses(Some(&mut options))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BranchKind {
     Named(String),
@@ -79,7 +94,7 @@ fn absolute_path(path: impl AsRef<Path>) -> Result<PathBuf, RepositoryError> {
     std::path::absolute(path).map_err(|source| RepositoryError::absolute(path, source))
 }
 
-fn delta_path<'a>(delta: &DiffDelta<'a>) -> Option<&'a Path> {
+pub fn delta_path<'a>(delta: &DiffDelta<'a>) -> Option<&'a Path> {
     match delta.status() {
         Delta::Deleted => delta.old_file().path(),
         _ => delta.new_file().path().or_else(|| delta.old_file().path()),

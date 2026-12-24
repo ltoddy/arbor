@@ -134,7 +134,7 @@ impl ListDelegate for FileList {
         let file = self.file(ix)?;
         let id = SharedString::from(format!("{:?}:{:?}", file.group(), file.path()));
         let inclusion = self.owner.as_ref().map(|owner| {
-            let busy = owner.upgrade().is_none_or(|owner| owner.read(cx).repository_busy(cx));
+            let busy = owner.upgrade().is_none_or(|owner| owner.read(cx).file_commands_busy(cx));
             let owner = owner.clone();
             let file = file.clone();
             let staged = file.group() == ChangeGroup::Staged;

@@ -30,7 +30,7 @@ use crate::changes::history::{HistoryEvent, HistoryView};
 use crate::changes::labels::branch_label;
 use crate::i18n;
 use crate::repository::{
-    ChangeGroup, CommitFile, DiffBundle, FileChange, GitWorktree, RepositoryError,
+    ChangeGroup, CommitFile, DiffAction, DiffBundle, FileChange, GitWorktree, RepositoryError,
     RepositorySnapshot, RepositoryWatch, WatchChanges, Worktree,
 };
 use crate::settings::{self, OpenSettings};
@@ -70,7 +70,7 @@ pub struct ChangesView {
     repository_read: Option<RepositoryRead>,
     watch_task: Option<Task<()>>,
     patch_task: Option<Task<()>>,
-    index_task: Option<Task<()>>,
+    file_task: Option<Task<()>>,
     repository_error: Option<String>,
     patch_status: PatchStatus,
     advance_after_index: Option<FileChange>,
@@ -98,11 +98,12 @@ impl ChangesView {
         let diff_view = cx.new(|cx| DiffView::new(diff.clone(), window, cx));
         let diff_subscription =
             cx.subscribe_in(&diff_view, window, |this, _, event, window, cx| match event {
-                DiffViewEvent::IndexChanged { root, path, group } => {
+                DiffViewEvent::Changed { root, path, group, action } => {
                     if let Some(repository) = &this.repository
                         && repository.root() == root.as_path()
                     {
-                        if *group == ChangeGroup::Unstaged
+                        if *action == DiffAction::Stage
+                            && *group == ChangeGroup::Unstaged
                             && this.historical_diff.is_none()
                             && let Some(file) = &this.selected
                             && file.path() == path.as_path()
@@ -200,7 +201,7 @@ impl ChangesView {
             repository_read: None,
             watch_task: None,
             patch_task: None,
-            index_task: None,
+            file_task: None,
             repository_error: None,
             patch_status: PatchStatus::default(),
             advance_after_index: None,
@@ -215,8 +216,12 @@ impl ChangesView {
         self.workspace_busy() || self.commit_panel.read(cx).is_busy()
     }
 
+    pub fn file_commands_busy(&self, cx: &App) -> bool {
+        self.repository_busy(cx) || self.diff_view.read(cx).writes_busy()
+    }
+
     fn workspace_busy(&self) -> bool {
-        self.picker_task.is_some() || self.repository_read.is_some() || self.index_task.is_some()
+        self.picker_task.is_some() || self.repository_read.is_some() || self.file_task.is_some()
     }
 
     fn show_repository_progress(&self) -> bool {
@@ -225,6 +230,7 @@ impl ChangesView {
 
     fn notify_workspace_changed(&self, cx: &mut Context<Self>) {
         self.commit_panel.update(cx, |panel, cx| panel.set_blocked(self.workspace_busy(), cx));
+        self.diff_view.update(cx, |view, cx| view.set_writes_blocked(self.file_task.is_some(), cx));
         cx.notify();
     }
 
@@ -235,7 +241,7 @@ impl ChangesView {
         cx: &mut Context<Self>,
         advance: bool,
     ) {
-        if self.repository_busy(cx) || !file.is_includable() {
+        if self.file_commands_busy(cx) || !file.is_includable() {
             return;
         }
         let Some(repository) = &self.repository else { return };
@@ -253,10 +259,10 @@ impl ChangesView {
             GitWorktree::open(root)?.set_included(std::iter::once(&file), group)
         });
         self.commit_panel.update(cx, |panel, cx| panel.show_error(None, cx));
-        self.index_task = Some(cx.spawn_in(window, async move |this, cx| {
+        self.file_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = command.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.index_task = None;
+                this.file_task = None;
                 if let Err(error) = result {
                     this.advance_after_index = None;
                     this.commit_panel

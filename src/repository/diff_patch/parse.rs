@@ -16,6 +16,13 @@ impl DiffPatch {
         }
         let mut patch = Self::new(raw.to_owned());
         if let Some(delta) = validated.get_delta(0) {
+            let old = delta.old_file();
+            let new = delta.new_file();
+            patch.modified_text = delta.status() == git2::Delta::Modified
+                && old.path() == new.path()
+                && old.mode() == new.mode()
+                && matches!(old.mode(), git2::FileMode::Blob | git2::FileMode::BlobExecutable)
+                && !raw.as_bytes().contains(&0);
             if delta.flags().is_binary() {
                 patch.partial_error = Some(PartialPatchError::binary());
             }

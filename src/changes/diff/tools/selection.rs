@@ -1,15 +1,18 @@
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::diff::{DiffLinePosition, DiffLineRange, DiffSide};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::{AppContext as _, Context, Window};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::{AppContext as _, Context, Styled as _, Window};
 
 use crate::changes::diff::tools::{
-    ToolError, ToolScope, ToolSnapshot, endpoint, index_action, preferred_line,
+    ToolError, ToolScope, ToolSnapshot, action_label, endpoint, index_action, preferred_line,
 };
 use crate::changes::diff::{DiffView, DiffViewEvent};
-use crate::i18n;
 use crate::repository::{
-    ChangeBlock, DiffAction, DiffPatch, DiffRequest, LineSelection, PatchScope,
+    ChangeBlock, ChangeGroup, DiffAction, DiffPatch, DiffRequest, LineSelection, PatchScope,
 };
+use crate::{i18n, theme};
 
 impl DiffView {
     pub fn selection_changed(&mut self, cx: &mut Context<Self>) {
@@ -109,9 +112,9 @@ impl DiffView {
             let view = cx.weak_entity();
             let snapshot = snapshot.clone();
             let scope = *scope;
-            let label = match action {
-                DiffAction::Stage => i18n::stage_scope(name),
-                DiffAction::Unstage => i18n::unstage_scope(name),
+            let label = match group {
+                ChangeGroup::Unstaged => i18n::stage_scope(name),
+                ChangeGroup::Staged => i18n::unstage_scope(name),
             };
             menu = menu.item(
                 PopupMenuItem::new(label)
@@ -125,10 +128,91 @@ impl DiffView {
                     }),
             );
         }
-        menu
+        self.with_block_discard(menu, snapshot, cx)
     }
 
-    pub fn request_change(
+    pub fn with_block_discard(
+        &self,
+        menu: PopupMenu,
+        snapshot: ToolSnapshot,
+        cx: &Context<Self>,
+    ) -> PopupMenu {
+        if self.discardable_block(snapshot.block).is_none() {
+            return menu;
+        }
+        let view = cx.weak_entity();
+        menu.separator().item(
+            PopupMenuItem::new(action_label(DiffAction::discard_block()))
+                .disabled(self.writes_busy())
+                .on_click(move |_, window, cx| {
+                    let view = view.clone();
+                    let snapshot = snapshot.clone();
+                    window.defer(cx, move |window, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.confirm_block_discard(snapshot, window, cx);
+                        });
+                    });
+                }),
+        )
+    }
+
+    fn discardable_block(&self, index: Option<usize>) -> Option<&ChangeBlock> {
+        if self.target.as_ref()?.group != Some(ChangeGroup::Unstaged) {
+            return None;
+        }
+        let index = index?;
+        let model = self.model.as_ref().filter(|model| model.is_block_discardable())?;
+        model.blocks().iter().find(|block| block.index() == index)
+    }
+
+    fn confirm_block_discard(
+        &self,
+        snapshot: ToolSnapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.writes_busy() || !snapshot.is_current(self) {
+            window.push_notification(Notification::warning(i18n::stale_diff()), cx);
+            return;
+        }
+        let (Some(block), Some(target)) =
+            (self.discardable_block(snapshot.block), self.target.as_ref())
+        else {
+            return;
+        };
+        let number = block.index() + 1;
+        let description = i18n::discard_block_description(target.path.display(), block.count());
+        let view = cx.weak_entity();
+        window.open_alert_dialog(cx, move |dialog, _, cx| {
+            let view = view.clone();
+            let snapshot = snapshot.clone();
+            dialog
+                .bg(theme::popup_surface(cx))
+                .confirm()
+                .title(i18n::discard_block_title(number))
+                .description(description.clone())
+                .cancel_text(i18n::cancel())
+                .ok_text(i18n::discard_block_confirm())
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, window, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        if this.writes_busy() || !this.restore_tool_snapshot(&snapshot, cx) {
+                            window.push_notification(Notification::warning(i18n::stale_diff()), cx);
+                        } else {
+                            this.request_change(
+                                DiffAction::discard_block(),
+                                ToolScope::block(),
+                                window,
+                                cx,
+                            );
+                        }
+                    });
+                    true
+                })
+        });
+    }
+
+    fn request_change(
         &mut self,
         action: DiffAction,
         scope: ToolScope,
@@ -144,8 +228,15 @@ impl DiffView {
         let Some(group) = target.group else {
             return;
         };
-        if action != index_action(group) {
-            return;
+        match action {
+            DiffAction::DiscardBlock => {
+                if scope != ToolScope::Block || self.discardable_block(self.current_block).is_none()
+                {
+                    return;
+                }
+            },
+            _ if action != index_action(group) => return,
+            _ => {},
         }
         let Some(patch_scope) = self.scope_patch(scope) else {
             return;
@@ -167,7 +258,7 @@ impl DiffView {
                 this.write_task = None;
                 match result {
                     Ok(()) => {
-                        cx.emit(DiffViewEvent::index_changed(root, target.path, group));
+                        cx.emit(DiffViewEvent::changed(root, target.path, group, action));
                         cx.notify();
                     },
                     Err(error) => {

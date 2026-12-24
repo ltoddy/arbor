@@ -4,6 +4,7 @@ use std::{fmt, io};
 
 use thiserror::Error;
 
+mod discard;
 mod index;
 
 #[derive(Debug)]

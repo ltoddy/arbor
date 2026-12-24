@@ -230,7 +230,8 @@ impl DiffView {
                 let Some(view) = view.upgrade() else {
                     return menu;
                 };
-                let blocks = view.read(cx).model.as_ref().map(|model| model.blocks().to_vec());
+                let diff = view.read(cx);
+                let blocks = diff.model.as_ref().map(|model| model.blocks().to_vec());
                 if let Some(blocks) = blocks {
                     for block in blocks {
                         let index = block.index();
@@ -244,7 +245,8 @@ impl DiffView {
                         menu = menu.item(item.checked(view.read(cx).current_block == Some(index)));
                     }
                 }
-                menu.scrollable(true)
+                view.update(cx, |this, cx| this.with_block_discard(menu, this.tool_snapshot(), cx))
+                    .scrollable(true)
             })
             .into_any_element()
     }
@@ -254,6 +256,7 @@ fn action_icon(action: DiffAction) -> IconName {
     match action {
         DiffAction::Stage => IconName::ChevronLeft,
         DiffAction::Unstage => IconName::ChevronRight,
+        DiffAction::DiscardBlock => IconName::Undo2,
     }
 }
 

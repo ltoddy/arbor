@@ -114,7 +114,14 @@ impl DiffView {
     }
 
     pub fn writes_busy(&self) -> bool {
-        self.write_task.is_some()
+        self.writes_blocked || self.write_task.is_some()
+    }
+
+    pub fn set_writes_blocked(&mut self, blocked: bool, cx: &mut gpui_kit::Context<Self>) {
+        if self.writes_blocked != blocked {
+            self.writes_blocked = blocked;
+            cx.notify();
+        }
     }
 
     pub fn scope_available(&self, scope: ToolScope) -> bool {
@@ -143,6 +150,7 @@ fn action_label(action: DiffAction) -> &'static str {
     match action {
         DiffAction::Stage => i18n::stage_block(),
         DiffAction::Unstage => i18n::unstage_block(),
+        DiffAction::DiscardBlock => i18n::discard_block(),
     }
 }
 

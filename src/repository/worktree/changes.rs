@@ -2,13 +2,13 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 
-use git2::{Delta, Diff, DiffDelta, DiffFindOptions, DiffOptions, ErrorCode, StatusOptions};
+use git2::{Delta, Diff, DiffDelta, DiffFindOptions, DiffOptions, ErrorCode, FileMode};
 use gpui_kit::component::diff::DiffFile;
 
 use crate::repository::error::RepositoryError;
 use crate::repository::worktree::{
-    BranchKind, LineStats, Worktree, collect_diff_stats, delta_path, display_patch_buffer,
-    operation_patch_buffer, status_label,
+    BranchKind, LineStats, Worktree, change_statuses, collect_diff_stats, delta_path,
+    display_patch_buffer, operation_patch_buffer, status_label,
 };
 
 pub const PATCH_CONTEXT_LINES: u32 = 3;
@@ -59,6 +59,7 @@ pub struct FileChange {
     status: Delta,
     previous_path: Option<PathBuf>,
     stats: LineStats,
+    is_gitlink: bool,
 }
 
 #[derive(Clone)]
@@ -108,7 +109,10 @@ impl FileChange {
         };
         let path = delta_path(delta)?;
         let stats = stats.get(path).copied().unwrap_or_default();
-        Some(Self { path: path.to_owned(), group, status, previous_path, stats })
+        let is_gitlink = [delta.old_file(), delta.new_file()]
+            .into_iter()
+            .any(|file| file.mode() == FileMode::Commit);
+        Some(Self { path: path.to_owned(), group, status, previous_path, stats, is_gitlink })
     }
 
     pub fn path(&self) -> &Path {
@@ -135,6 +139,15 @@ impl FileChange {
         !matches!(self.status, Delta::Conflicted | Delta::Unreadable)
     }
 
+    pub fn is_discardable(&self) -> bool {
+        self.group == ChangeGroup::Unstaged
+            && !self.is_gitlink
+            && matches!(
+                self.status,
+                Delta::Modified | Delta::Deleted | Delta::Typechange | Delta::Renamed
+            )
+    }
+
     pub fn previous_path(&self) -> Option<&Path> {
         self.previous_path.as_deref()
     }
@@ -148,17 +161,7 @@ impl Worktree {
             .map_err(|source| RepositoryError::git("read HEAD", &self.root, source))?;
         let branch = BranchKind::from_head(&head);
 
-        let mut options = StatusOptions::new();
-        options
-            .update_index(false)
-            .include_untracked(true)
-            .include_unreadable(true)
-            .recurse_untracked_dirs(true)
-            .renames_head_to_index(true)
-            .renames_index_to_workdir(true);
-        let statuses = self
-            .repository
-            .statuses(Some(&mut options))
+        let statuses = change_statuses(&self.repository)
             .map_err(|source| RepositoryError::git("read status", &self.root, source))?;
         let (staged_stats, unstaged_stats) = self.snapshot_line_stats()?;
         let mut changes = Vec::with_capacity(statuses.len());
