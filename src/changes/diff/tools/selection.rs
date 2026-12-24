@@ -347,12 +347,16 @@ impl DiffView {
             return;
         }
         let Some((index, current)) = self.marker_action(snapshot, &position) else { return };
-        if current != action {
-            return;
+        if action == DiffAction::DiscardBlock {
+            let mut snapshot = snapshot.clone();
+            snapshot.block = Some(index);
+            snapshot.location = Some(position);
+            self.confirm_block_discard(snapshot, window, cx);
+        } else if current == action {
+            self.current_block = Some(index);
+            self.location = Some(position);
+            self.request_change(action, ToolScope::block(), window, cx);
         }
-        self.current_block = Some(index);
-        self.location = Some(position);
-        self.request_change(action, ToolScope::block(), window, cx);
     }
 }
 

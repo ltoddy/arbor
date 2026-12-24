@@ -16,7 +16,7 @@ use gpui_kit::{
 use crate::changes::tests::TestWorktree;
 use crate::changes::view::ChangesView;
 use crate::i18n;
-use crate::repository::{ChangeGroup, WatchChanges, Worktree};
+use crate::repository::{ChangeGroup, RepositoryWatch, Worktree};
 
 async fn open_changes_from_snapshot(
     root: &Path,
@@ -68,13 +68,16 @@ async fn first_worktree_change_renders_the_diff(cx: &mut TestAppContext) {
     })
     .expect("verify clean workspace");
 
-    fs::write(&file, "after\n").expect("modify tracked file");
+    let worktree = Worktree::open(&root).expect("open watched worktree");
+    let (watch, send_event) = RepositoryWatch::test_channel(&worktree, cx.executor());
     cx.update_window(handle, |_, window, cx| {
         view.update(cx, |view, cx| {
-            view.read_repository(root, Some(WatchChanges::default()), window, cx);
+            view.watch_task = Some(ChangesView::watch_repository(watch, window, cx));
         });
     })
-    .expect("deliver automatic refresh");
+    .expect("start the fixture repository watcher");
+    fs::write(&file, "after\n").expect("modify tracked file");
+    send_event(notify::Event::new(notify::EventKind::Any).add_path(file));
 
     cx.wait_for(handle, Duration::from_secs(1), |_, cx| view.read(cx).patch_status.is_ready())
         .await;
@@ -267,6 +270,53 @@ async fn file_lists_open_their_own_diffs_and_only_worktree_files_can_be_staged(
     let entry = index.get_path(Path::new("file.txt"), 0).expect("read the staged file");
     let blob = fixture.repository().find_blob(entry.id).expect("read staged contents");
     assert_eq!(blob.content(), b"working tree\n");
+
+    let (watch, send_event) = RepositoryWatch::test_channel(&fixture.worktree(), cx.executor());
+    let became_busy = Rc::new(Cell::new(false));
+    let snapshot = cx
+        .update_window(handle, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                view.watch_task = Some(ChangesView::watch_repository(watch, window, cx));
+                view.repository.clone().expect("retain the snapshot installed after staging")
+            })
+        })
+        .expect("start the fixture repository watcher");
+    let _subscription = cx.update(|cx| {
+        let became_busy = Rc::clone(&became_busy);
+        cx.observe(&view, move |view, cx| {
+            if view.read(cx).file_commands_busy(cx) {
+                became_busy.set(true);
+            }
+        })
+    });
+    let index_event = || {
+        notify::Event::new(notify::EventKind::Any)
+            .add_path(fixture.repository().path().join("index"))
+    };
+    for _ in 0..2 {
+        send_event(index_event());
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(250));
+        cx.run_until_parked();
+    }
+    assert!(!became_busy.get(), "late index events must not disable file actions again");
+    cx.update(|cx| {
+        let current = view.read(cx).repository.as_ref().expect("keep the worktree snapshot");
+        assert!(Rc::ptr_eq(current, &snapshot), "do not reinstall an unchanged file list");
+    });
+
+    fixture.write("file.txt", b"externally staged\n");
+    fixture.stage("file.txt");
+    send_event(index_event());
+    cx.wait_for(handle, Duration::from_secs(2), |_, cx| {
+        view.read(cx).diff_view.read(cx).continuous_text(DiffSide::Modified, cx).as_deref()
+            == Some("externally staged\n")
+    })
+    .await;
+    assert!(
+        !became_busy.get(),
+        "external index events should refresh without disabling file actions"
+    );
 }
 
 #[gpui_kit::test]
@@ -341,7 +391,7 @@ async fn diff_toolbar_stages_and_unstages_a_move_without_line_changes(cx: &mut T
 }
 
 #[test]
-fn split_diff_paints_block_arrows_with_the_default_assets() {
+fn split_diff_paints_block_controls_with_the_default_assets() {
     use std::sync::Arc;
 
     use gpui_kit::component::diff::{DiffFile, DiffState};
@@ -358,7 +408,7 @@ fn split_diff_paints_block_arrows_with_the_default_assets() {
         gpui_kit::init(cx);
         crate::theme::install(cx);
     });
-    let patch = "diff --git a/file.txt b/file.txt\n--- a/file.txt\n+++ b/file.txt\n@@ -1,2 +1,2 @@\n-before\n+after\n keep\n";
+    let patch = "diff --git a/file.txt b/file.txt\nindex 1234567..89abcde 100644\n--- a/file.txt\n+++ b/file.txt\n@@ -1,2 +1,2 @@\n-before\n+after\n keep\n";
     for (group, mode) in
         [(ChangeGroup::Unstaged, ThemeMode::Light), (ChangeGroup::Staged, ThemeMode::Dark)]
     {
@@ -389,25 +439,49 @@ fn split_diff_paints_block_arrows_with_the_default_assets() {
             for _ in 0..3 {
                 window.render_frame(cx);
             }
-            let button = window.find(("diff-apply", 0usize)).bounds().scale(window.scale_factor());
+            let scale = window.scale_factor();
+            let splitter = window.find("diff-splitter").bounds().scale(scale);
+            let checkbox = window.find(("diff-apply", 0usize));
+            let staged = group == ChangeGroup::Staged;
+            assert_eq!(checkbox.role(), Some(Role::CheckBox));
+            assert_eq!(checkbox.checked(), Some(staged));
+            let button = checkbox.bounds().scale(scale);
+            assert!(
+                window.painted_scene().paths.iter().any(|path| {
+                    path.content_mask().bounds == splitter
+                        && !path.painted_bounds().intersect(&button).is_empty()
+                }),
+                "the {mode:?} connector should paint behind the change button"
+            );
+            assert!(
+                window.painted_quads().iter().any(|quad| {
+                    quad.bounds != button
+                        && button.contains(&quad.bounds.center())
+                        && quad.border_color.a > 0.
+                        && quad.border_widths != Default::default()
+                }),
+                "the checkbox must paint a visible indicator"
+            );
+            let glyph = if staged {
+                assert_eq!(button.center().x, splitter.center().x);
+                assert!(window.find_all_by_label(i18n::discard_block()).is_empty());
+                button
+            } else {
+                let arrow = window.find_by_label(i18n::discard_block()).bounds().scale(scale);
+                assert!(button.right() <= arrow.left());
+                assert_eq!(button.center().y, arrow.center().y);
+                arrow
+            };
             assert!(
                 window.painted_scene().monochrome_sprites.iter().any(|sprite| {
                     sprite.color.a > 0.
-                        && button.contains(&sprite.bounds.center())
+                        && glyph.contains(&sprite.bounds.center())
                         && sprite.content_mask.bounds.contains(&sprite.bounds.center())
                 }),
-                "the {group:?} button must paint its chevron, not just a hit target"
-            );
-            assert!(
-                !window.painted_quads().iter().any(|quad| {
-                    quad.bounds == button
-                        && (quad.background.as_solid().is_some_and(|color| color.a > 0.)
-                            || quad.border_color.a > 0. && quad.border_widths != Default::default())
-                }),
-                "the {group:?} button should not paint a box at rest"
+                "paint the check mark or discard arrow in {mode:?}"
             );
         })
-        .expect("inspect the painted block arrow");
+        .expect("inspect the painted block controls");
     }
 }
 
@@ -448,16 +522,31 @@ async fn split_diff_stages_and_unstages_only_the_clicked_block(cx: &mut TestAppC
         for _ in 0..3 {
             window.render_frame(cx);
         }
+        let splitter = window.find("diff-splitter").bounds();
+        let from = point(splitter.left() + px(4.), splitter.bottom() - px(8.));
+        window.drag(from, point(from.x + px(40.), from.y), cx);
+        let moved = window.find("diff-splitter").bounds();
+        assert_eq!(moved.left(), splitter.left() + px(40.));
+        let heading = window.find("diff-versions-divider").bounds();
+        assert_eq!((heading.left(), heading.right()), (moved.left(), moved.right()));
+        window.double_click("diff-splitter", cx);
+        assert_eq!(window.find("diff-splitter").bounds(), splitter);
+        window.press("right", cx);
+        assert!(window.find("diff-splitter").bounds().left() > splitter.left());
+        window.press("enter", cx);
+        assert_eq!(window.find("diff-splitter").bounds(), splitter);
         let buttons = window.find_all_by_label(crate::i18n::stage_block());
-        assert_eq!(buttons.len(), 2, "one stage button per visible change block");
+        assert_eq!(buttons.len(), 2, "one checkbox per visible change block");
+        assert_eq!(window.find_all_by_label(i18n::discard_block()).len(), 2);
         assert!(window.find_all_by_label(crate::i18n::unstage_block()).is_empty());
         for button in &buttons {
             assert!(button.visible());
-            assert!(button.bounds().size.width >= window.rem_size(), "use the full action lane");
+            assert_eq!(button.checked(), Some(false));
         }
         let replacement = window.find(("diff-apply", 0usize)).bounds();
         let deletion = window.find(("diff-apply", 1usize)).bounds();
-        assert!(deletion.right() <= replacement.left(), "deletions use the original-side lane");
+        assert_eq!(deletion.left(), replacement.left(), "stage controls share the same lane");
+        assert!(deletion.right() <= splitter.center().x);
         window.click(("diff-apply", 1usize), cx);
     })
     .expect("stage the second block from the split gutter");
@@ -490,7 +579,8 @@ async fn split_diff_stages_and_unstages_only_the_clicked_block(cx: &mut TestAppC
             window.render_frame(cx);
         }
         assert!(window.find_all_by_label(crate::i18n::stage_block()).is_empty());
-        assert_eq!(window.find_all_by_label(crate::i18n::unstage_block()).len(), 1);
+        assert_eq!(window.find_by_label(i18n::unstage_block()).checked(), Some(true));
+        assert!(window.find_all_by_label(i18n::discard_block()).is_empty());
         window.click(("diff-apply", 0usize), cx);
     })
     .expect("unstage from the split gutter");
@@ -545,6 +635,99 @@ async fn split_diff_stages_and_unstages_only_the_clicked_block(cx: &mut TestAppC
         repo.find_blob(entry.id).expect("read the next file's staged blob").content(),
         b"next staged\n"
     );
+}
+
+#[gpui_kit::test]
+async fn split_diff_keeps_long_block_controls_reachable_and_discards_only_that_block(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::ScrollDelta;
+
+    let fixture = TestWorktree::new("main");
+    let path = Path::new("file.txt");
+    let lines = |label, count| (0..count).map(|i| format!("{label} {i:02}\n")).collect::<String>();
+    let before = lines("before", 80);
+    let after = lines("after", 80);
+    let context = lines("context", 180);
+    let committed = format!("HEAD\n{before}{context}old tail\n");
+    let staged = format!("index\n{before}{context}old tail\n");
+    let modified = format!("index\n{after}{context}new tail\n");
+    fixture.write(path, committed.as_bytes());
+    fixture.stage(path);
+    fixture.commit(Some("HEAD"), "Initial version", &[]);
+    fixture.write(path, staged.as_bytes());
+    fixture.stage(path);
+    fixture.write(path, modified.as_bytes());
+    let root = fixture.worktree().root().to_owned();
+    let (handle, view) = open_changes_from_snapshot(&root, cx).await;
+    cx.wait_for(handle, Duration::from_secs(2), |_, cx| view.read(cx).patch_status.is_ready())
+        .await;
+    let is_unstaged = cx.update(|cx| {
+        view.read(cx).selected.as_ref().is_some_and(|file| file.group() == ChangeGroup::Unstaged)
+    });
+    if !is_unstaged {
+        cx.update_window(handle, |_, window, cx| window.click("Unstaged:\"file.txt\"", cx))
+            .expect("open unstaged changes");
+        cx.wait_for(handle, Duration::from_secs(2), |_, cx| view.read(cx).patch_status.is_ready())
+            .await;
+    }
+
+    cx.update_window(handle, |_, window, cx| {
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
+        window.scroll(("diff-apply", 0usize), ScrollDelta::Pixels(point(px(0.), px(-400.))), cx);
+    })
+    .expect("scroll over the block checkbox");
+    cx.update_window(handle, |_, window, cx| {
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
+        let splitter = window.find("diff-splitter").bounds();
+        let checkbox = window.find(("diff-apply", 0usize));
+        let inset = checkbox.bounds().top() - splitter.top();
+        assert!(inset >= px(0.) && inset < px(4.), "controls should stick to the viewport top");
+        window.scroll(("diff-apply", 0usize), ScrollDelta::Pixels(point(px(0.), px(-2600.))), cx);
+    })
+    .expect("scroll past the block");
+    cx.update_window(handle, |_, window, cx| {
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
+        assert!(
+            window.try_find(("diff-apply", 0usize)).is_none(),
+            "hide the scrolled-out controls"
+        );
+        window.scroll("diff-splitter", ScrollDelta::Pixels(point(px(0.), px(2600.))), cx);
+    })
+    .expect("scroll back into the block using the splitter");
+    cx.update_window(handle, |_, window, cx| {
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
+        let discard = (("diff-apply", 0usize).into(), "discard");
+        window.click(discard.clone(), cx);
+        assert!(window.find_by_label(&i18n::discard_block_title(1)).visible());
+        window.press("escape", cx);
+        assert_eq!(fs::read_to_string(root.join(path)).expect("read the worktree"), modified);
+        window.click(discard, cx);
+        assert!(window.find_by_label(i18n::discard_block_confirm()).visible());
+        window.click("ok", cx);
+    })
+    .expect("scroll and confirm the correct block discard");
+    cx.wait_for(handle, Duration::from_secs(2), |_, cx| {
+        let view = view.read(cx);
+        view.patch_status.is_ready() && view.diff_view.read(cx).block_count() == 1
+    })
+    .await;
+    assert_eq!(
+        fs::read_to_string(root.join(path)).expect("read the worktree after discarding"),
+        format!("index\n{before}{context}new tail\n")
+    );
+    let index = fixture.repository().index().expect("open the index after discarding");
+    let entry = index.get_path(path, 0).expect("retain the staged entry");
+    let blob = fixture.repository().find_blob(entry.id).expect("read the retained staged entry");
+    assert_eq!(blob.content(), staged.as_bytes(), "discard must not alter the index");
 }
 
 #[gpui_kit::test]

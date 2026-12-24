@@ -68,7 +68,7 @@ pub struct ChangesView {
     _diff_observe: Subscription,
     _appearance_subscription: Subscription,
     picker_task: Option<Task<()>>,
-    repository_read: Option<RepositoryRead>,
+    repository_read: Option<Task<()>>,
     watch_enabled: bool,
     watch_task: Option<Task<()>>,
     patch_task: Option<Task<()>>,
@@ -86,17 +86,6 @@ struct OpeningRepository {
 impl OpeningRepository {
     fn new(worktree: &Worktree) -> Result<Self, RepositoryError> {
         Ok(Self { root: worktree.root().to_owned(), branch: worktree.branch()? })
-    }
-}
-
-struct RepositoryRead {
-    _task: Task<()>,
-    automatic: bool,
-}
-
-impl RepositoryRead {
-    fn new(task: Task<()>, automatic: bool) -> Self {
-        Self { _task: task, automatic }
     }
 }
 
@@ -124,11 +113,7 @@ impl ChangesView {
                     {
                         this.advance_after_index = Some(file.clone());
                     }
-                    if this.repository_read.as_ref().is_some_and(|read| read.automatic) {
-                        this.load_repository(event.root(), window, cx);
-                    } else {
-                        this.refresh(window, cx);
-                    }
+                    this.refresh(window, cx);
                 }
             },
         );
@@ -226,7 +211,7 @@ impl ChangesView {
     }
 
     fn show_repository_progress(&self) -> bool {
-        self.repository_read.as_ref().is_some_and(|read| !read.automatic)
+        self.repository_read.is_some()
     }
 
     fn opening_changes_status(&self) -> &'static str {
@@ -278,7 +263,6 @@ impl ChangesView {
                         .update(cx, |panel, cx| panel.show_error(Some(error.to_string()), cx));
                 }
                 this.refresh(window, cx);
-                this.notify_workspace_changed(cx);
             });
         }));
         self.notify_workspace_changed(cx);
@@ -340,43 +324,24 @@ impl ChangesView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        self.read_repository(path.into(), None, window, cx);
-    }
-
-    fn read_repository(
-        &mut self,
-        path: PathBuf,
-        changes: Option<WatchChanges>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        let automatic = changes.is_some();
-        let watching = if automatic {
-            None
-        } else {
-            self.repository_error = None;
-            self.watch_task
-                .as_ref()
-                .and(self.repository.as_ref())
-                .map(|repo| repo.root().to_owned())
-        };
-        let start_watch = self.watch_enabled && !automatic;
+        self.repository_error = None;
+        let path = path.into();
+        let watching = self.watch_task.as_ref().and(self.repository_root()).map(Path::to_owned);
+        let start_watch = self.watch_enabled;
         let discover = cx.background_spawn(async move {
-            let worktree =
-                if automatic { Worktree::open(&path)? } else { Worktree::discover(&path)? };
-            let opening = if automatic { None } else { Some(OpeningRepository::new(&worktree)?) };
+            let worktree = Worktree::discover(&path)?;
+            let opening = OpeningRepository::new(&worktree)?;
             Ok::<_, RepositoryError>((worktree, opening))
         });
         let executor = cx.background_executor().clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             let result = match discover.await {
                 Ok((worktree, opening)) => {
-                    if let Some(opening) = opening
-                        && this
-                            .update_in(cx, |this, window, cx| {
-                                this.begin_open_repository(opening, window, cx);
-                            })
-                            .is_err()
+                    if this
+                        .update_in(cx, |this, window, cx| {
+                            this.begin_open_repository(opening, window, cx);
+                        })
+                        .is_err()
                     {
                         return;
                     }
@@ -399,9 +364,8 @@ impl ChangesView {
                         if let Some(watch) = watch {
                             this.watch_task = Some(Self::watch_repository(watch, window, cx));
                         }
-                        this.install_repository(repository, changes.as_ref(), window, cx);
+                        this.install_repository(repository, None, window, cx);
                     },
-                    Err(_) if automatic => {},
                     Err(error) => {
                         this.advance_after_index = None;
                         this.show_repository_error(error, window, cx);
@@ -410,7 +374,7 @@ impl ChangesView {
                 this.notify_workspace_changed(cx);
             });
         });
-        self.repository_read = Some(RepositoryRead::new(task, automatic));
+        self.repository_read = Some(task);
         self.notify_workspace_changed(cx);
     }
 
@@ -470,20 +434,30 @@ impl ChangesView {
     fn watch_repository(watch: RepositoryWatch, window: &Window, cx: &Context<Self>) -> Task<()> {
         cx.spawn_in(window, async move |this, cx| {
             while watch.wait_for_event().await {
+                let mut changes = WatchChanges::default();
                 loop {
                     watch.wait_for_batch().await;
+                    let Ok(previous) = this.update_in(cx, |this, _, cx| {
+                        if this.file_commands_busy(cx) { None } else { this.repository.clone() }
+                    }) else {
+                        return;
+                    };
+                    let Some(previous) = previous else { continue };
+                    changes.merge(watch.take_changes());
+                    let root = previous.root().to_owned();
+                    let result = cx
+                        .background_spawn(async move { Worktree::open(root)?.into_snapshot() })
+                        .await;
                     let handled = this.update_in(cx, |this, window, cx| {
-                        if this.repository_busy(cx) {
+                        let Some(current) = &this.repository else { return true };
+                        if current.root() != previous.root() {
+                            return true;
+                        }
+                        if !Rc::ptr_eq(current, &previous) || this.file_commands_busy(cx) {
                             return false;
                         }
-                        let changes = watch.take_changes();
-                        if let Some(repository) = &this.repository {
-                            this.read_repository(
-                                repository.root().to_owned(),
-                                Some(changes),
-                                window,
-                                cx,
-                            );
+                        if let Ok(repository) = result {
+                            this.install_repository(repository, Some(&changes), window, cx);
                         }
                         true
                     });
@@ -575,6 +549,7 @@ impl ChangesView {
             cx.notify();
         });
         self.repository = Some(repository);
+        cx.notify();
         selected
     }
 

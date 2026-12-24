@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 
 use self::continuous::document::ContinuousDocument;
-use self::continuous::{ContinuousDiff, ContinuousSelection};
+use self::continuous::{CENTERED_SPLIT, ContinuousDiff, ContinuousSelection, SplitChanged};
 use self::overview::UnifiedOverview;
 use crate::repository::{ChangeGroup, DiffAction, DiffBundle, DiffPatch};
 use crate::{i18n, theme};
@@ -81,7 +81,8 @@ pub struct DiffView {
     patch: Arc<String>,
     model: Option<Arc<DiffPatch>>,
     overview: Option<Arc<UnifiedOverview>>,
-    continuous: Option<(Entity<ContinuousDiff>, Subscription)>,
+    continuous: Option<(Entity<ContinuousDiff>, [Subscription; 2])>,
+    split_ratio: f32,
     tool_error: Option<String>,
     selected_scope: Option<crate::repository::PatchScope>,
     selection_snapshot: Option<DiffLineRange>,
@@ -126,6 +127,7 @@ impl DiffView {
             model: None,
             overview: None,
             continuous: None,
+            split_ratio: CENTERED_SPLIT,
             tool_error: None,
             selected_scope: None,
             selection_snapshot: None,
@@ -204,15 +206,10 @@ impl DiffView {
                 .map(Arc::new),
             _ => None,
         };
-        let has_block_controls = !self.read_only()
-            && self
-                .model
-                .as_ref()
-                .is_some_and(|model| model.partial_error().is_none() && !model.blocks().is_empty());
         self.continuous = document.zip(files.first()).map(|(document, file)| {
             let split =
-                cx.new(|cx| ContinuousDiff::new(document, file, has_block_controls, window, cx));
-            let subscription = cx.subscribe(
+                cx.new(|cx| ContinuousDiff::new(document, file, self.split_ratio, window, cx));
+            let selection = cx.subscribe(
                 &split,
                 |this, _origin, selection: &Option<ContinuousSelection>, cx| {
                     if this.split_entity().is_some() {
@@ -220,7 +217,11 @@ impl DiffView {
                     }
                 },
             );
-            (split, subscription)
+            let resize = cx.subscribe(&split, |this, _, changed: &SplitChanged, cx| {
+                this.split_ratio = changed.ratio();
+                cx.notify();
+            });
+            (split, [selection, resize])
         });
 
         self.state.update(cx, |state, cx| state.set_files(files, cx));

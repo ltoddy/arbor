@@ -1,26 +1,32 @@
+use std::cell::Cell;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::diff::DiffSide;
 use gpui_kit::component::input::EditorState;
 use gpui_kit::{
-    Bounds, Entity, IntoElement, Path, PathBuilder, Pixels, Styled, canvas, fill, point, px, size,
+    Bounds, Entity, IntoElement, Path, PathBuilder, Pixels, Point, Styled, canvas, fill, point, px,
+    size,
 };
 
+use crate::changes::diff::continuous::LINE_TINT_OPACITY;
 use crate::changes::diff::continuous::document::{ChangeBand, ContinuousDocument};
 
 #[cfg(test)]
 mod tests;
 
+const BOUNDARY_HEIGHT: Pixels = px(1.);
+
 pub fn connector(
     document: Arc<ContinuousDocument>,
     original: Entity<EditorState>,
     modified: Entity<EditorState>,
-    has_block_controls: bool,
+    splitter: Rc<Cell<Bounds<Pixels>>>,
 ) -> impl IntoElement {
     canvas(
-        |_, _, _| (),
+        move |bounds, _, _| splitter.set(bounds),
         move |bounds, (), window, cx| {
             let original = original.read(cx);
             let modified = modified.read(cx);
@@ -37,31 +43,46 @@ pub fn connector(
 
             let changes = visible_changes(document.changes(), left, right);
             let theme = cx.theme();
+            let base = crate::theme::editor_surface_theme(theme);
+            let [removed, added, changed] = [theme.danger, theme.success, theme.info]
+                .map(|tint| base.blend(tint.opacity(LINE_TINT_OPACITY)));
             window.with_content_mask(Some(mask), |window| {
+                let clip = mask.bounds;
+                let mut paint = |left, right, color| {
+                    if let Some(path) = clipped_band(bounds, clip, left, right) {
+                        window.paint_path(path, color);
+                    }
+                };
                 for change in changes {
                     let old = change.rows(DiffSide::Original);
                     let new = change.rows(DiffSide::Modified);
-                    let color = if old.is_empty() {
-                        theme.success
-                    } else if new.is_empty() {
-                        theme.danger
-                    } else {
-                        theme.info
-                    };
-                    let (Some(left), Some(right)) = (band_y(original, old), band_y(modified, new))
+                    let (Some(left), Some(right)) =
+                        (band_y(original, &old, clip), band_y(modified, &new, clip))
                     else {
                         continue;
                     };
-                    if let Some(path) = clipped_band(bounds, mask.bounds, left, right) {
-                        window.paint_path(path, color.opacity(0.24));
+                    if old.is_empty() {
+                        paint(left, right, added);
+                    } else if new.is_empty() {
+                        paint(left, right, removed);
+                    } else {
+                        let (left_end, right_end) = (left.end, right.end);
+                        paint(left, right, changed);
+                        if old.len() > new.len()
+                            && let Some(split) = row_boundary_y(original, old.start + new.len())
+                        {
+                            paint(split..left_end, right_end..right_end, removed);
+                        } else if new.len() > old.len()
+                            && let Some(split) = row_boundary_y(modified, new.start + old.len())
+                        {
+                            paint(left_end..left_end, split..right_end, added);
+                        }
                     }
                 }
             });
         },
     )
-    .w(if has_block_controls { gpui_kit::rems(2.5) } else { gpui_kit::rems(1.) })
-    .flex_shrink_0()
-    .h_full()
+    .size_full()
 }
 
 pub fn boundary_lines(
@@ -76,8 +97,7 @@ pub fn boundary_lines(
             let Some(visible) = editor.visible_row_range() else { return };
             let clip =
                 bounds.intersect(&editor.input_bounds()).intersect(&window.content_mask().bounds);
-            let height = px(1.);
-            if clip.is_empty() || clip.size.height < height {
+            if clip.is_empty() || clip.size.height < BOUNDARY_HEIGHT {
                 return;
             }
             let (other, color) = match side {
@@ -96,8 +116,11 @@ pub fn boundary_lines(
                 }
                 let Some(y) = painted_boundary_y(editor, rows.start) else { continue };
                 if (clip.top()..=clip.bottom()).contains(&y) {
-                    let top = (y - height * 0.5).clamp(clip.top(), clip.bottom() - height);
-                    let line = Bounds::new(point(clip.left(), top), size(clip.size.width, height));
+                    let span = boundary_span(y, clip.top()..clip.bottom());
+                    let line = Bounds::new(
+                        point(clip.left(), span.start),
+                        size(clip.size.width, BOUNDARY_HEIGHT),
+                    );
                     window.paint_quad(fill(line, color.opacity(0.4)));
                 }
             }
@@ -129,13 +152,33 @@ pub fn row_boundary_y(editor: &EditorState, row: usize) -> Option<Pixels> {
     Some(editor.text_bounds()?.top() + px(local_y as f32))
 }
 
-fn band_y(editor: &EditorState, rows: Range<usize>) -> Option<Range<Pixels>> {
+pub fn band_y(
+    editor: &EditorState,
+    rows: &Range<usize>,
+    clip: Bounds<Pixels>,
+) -> Option<Range<Pixels>> {
     let start = row_boundary_y(editor, rows.start)?;
-    let end = if rows.is_empty() { start } else { row_boundary_y(editor, rows.end)? };
-    Some(start..end)
+    if rows.is_empty() {
+        let input = editor.input_bounds();
+        let visible = clip.top().max(input.top())..clip.bottom().min(input.bottom());
+        return Some(boundary_span(start, visible));
+    }
+    Some(start..row_boundary_y(editor, rows.end)?)
 }
 
-fn visible_changes(
+fn boundary_span(y: Pixels, visible: Range<Pixels>) -> Range<Pixels> {
+    let centered = y - BOUNDARY_HEIGHT * 0.5;
+    let top = if visible.end - visible.start >= BOUNDARY_HEIGHT
+        && (visible.start..=visible.end).contains(&y)
+    {
+        centered.clamp(visible.start, visible.end - BOUNDARY_HEIGHT)
+    } else {
+        centered
+    };
+    top..top + BOUNDARY_HEIGHT
+}
+
+pub fn visible_changes(
     changes: &[ChangeBand],
     original: Range<usize>,
     modified: Range<usize>,
@@ -160,42 +203,73 @@ fn clipped_band(
 ) -> Option<Path> {
     let top = clip.top();
     let bottom = clip.bottom();
-    if left.end.max(right.end) <= top
+    if clip.is_empty()
+        || left.end.max(right.end) <= top
         || left.start.min(right.start) >= bottom
         || (left.is_empty() && right.is_empty())
     {
         return None;
     }
-    let corners = [
-        point(bounds.left(), left.start),
-        point(bounds.right(), right.start),
-        point(bounds.right(), right.end),
-        point(bounds.left(), left.end),
-    ];
+    let x0 = bounds.left();
+    let x1 = bounds.right();
+    let visible = top..bottom;
     let mut path = PathBuilder::fill();
-    let mut started = false;
-    let mut vertex = |p| {
-        if started {
-            path.line_to(p);
-        } else {
-            path.move_to(p);
-            started = true;
-        }
-    };
-    let mut from = corners[3];
-    for to in corners {
-        let edges = if from.y < to.y { [top, bottom] } else { [bottom, top] };
-        for y in edges {
-            if from.y.min(to.y) < y && y < from.y.max(to.y) {
-                let t = (y - from.y) / (to.y - from.y);
-                vertex(point(from.x + (to.x - from.x) * t, y));
-            }
-        }
-        if (top..=bottom).contains(&to.y) {
-            vertex(to);
-        }
-        from = to;
-    }
+    path.move_to(point(x0, left.start.clamp(top, bottom)));
+    append_clipped_edge(&mut path, point(x0, left.start), point(x1, right.start), &visible);
+    path.line_to(point(x1, right.end.clamp(top, bottom)));
+    append_clipped_edge(&mut path, point(x1, right.end), point(x0, left.end), &visible);
     path.close();
     path.build().ok()
+}
+
+fn append_clipped_edge(
+    path: &mut PathBuilder,
+    from: Point<Pixels>,
+    to: Point<Pixels>,
+    visible: &Range<Pixels>,
+) {
+    let start = from.y.clamp(visible.start, visible.end);
+    let end = to.y.clamp(visible.start, visible.end);
+    if start == end {
+        path.line_to(point(to.x, end));
+        return;
+    }
+    if start == from.y && end == to.y {
+        let mid = from.x + (to.x - from.x) * 0.5;
+        path.cubic_bezier_to(to, point(mid, start), point(mid, end));
+        return;
+    }
+
+    let scalar = |value: Pixels| f64::from(f32::from(value));
+    let x0 = scalar(from.x);
+    let dx = scalar(to.x) - x0;
+    let y0 = scalar(from.y);
+    let dy = scalar(to.y) - y0;
+    let parameter = |y| {
+        let y_fraction = (scalar(y) - y0) / dy;
+        inverse_smoothstep(y_fraction)
+    };
+    let first = parameter(start);
+    let last = parameter(end);
+    let x_at = |t: f64| x0 + dx * t * (1.5 + t * (t - 1.5));
+    let endpoint = |t, y| point(px(x_at(t) as f32), y);
+    let handle = |t: f64, y: Pixels, direction: f64| {
+        let ease = t * (1. - t);
+        let dt = (last - first) * direction / 3.;
+        point(
+            px((x_at(t) + dx * (1.5 - 3. * ease) * dt) as f32),
+            px((scalar(y) + dy * 6. * ease * dt) as f32),
+        )
+    };
+    if start != from.y {
+        path.line_to(endpoint(first, start));
+    }
+    path.cubic_bezier_to(endpoint(last, end), handle(first, start, 1.), handle(last, end, -1.));
+    if end != to.y {
+        path.line_to(point(to.x, end));
+    }
+}
+
+fn inverse_smoothstep(y: f64) -> f64 {
+    0.5 + ((2. * y - 1.).clamp(-1., 1.).asin() / 3.).sin()
 }

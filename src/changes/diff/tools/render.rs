@@ -1,7 +1,8 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::diff::{
     Diff, DiffChangeIndicator, DiffGutterMarker, DiffHoverHighlight, DiffHunkSeparator,
     DiffLinePosition, DiffSide,
@@ -9,14 +10,15 @@ use gpui_kit::component::diff::{
 use gpui_kit::component::menu::{
     ContextMenuExt, DropdownMenu as _, PopupMenuItem, ShowContextMenu,
 };
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement as _, Styled as _, div,
+    MouseDownEvent, ParentElement as _, Styled as _, Window, div,
 };
 
 use crate::changes::diff::DiffView;
-use crate::changes::diff::continuous::ContinuousSelection;
+use crate::changes::diff::continuous::{ContinuousDiff, ContinuousSelection};
 use crate::changes::diff::tools::{ToolSnapshot, action_label, index_action, preferred_line};
 use crate::repository::DiffAction;
 use crate::{i18n, settings};
@@ -40,6 +42,70 @@ impl DiffView {
             markers.push(DiffGutterMarker::new(("diff-apply", block.index()), position));
         }
         markers
+    }
+
+    fn render_split_block_controls(
+        &self,
+        split: &ContinuousDiff,
+        snapshot: ToolSnapshot,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let action = index_action(self.target.as_ref()?.group?);
+        let markers = self.change_markers(cx);
+        if markers.is_empty() {
+            return None;
+        }
+        let discardable = action == DiffAction::Stage
+            && self.model.as_ref().is_some_and(|model| model.is_block_discardable());
+        let busy = self.writes_busy();
+        let view = cx.weak_entity();
+        let snapshot = Rc::new(snapshot);
+        let label = action_label(action);
+        Some(split.block_controls(markers, move |marker, cx| {
+            let run = {
+                let view = view.clone();
+                let position = marker.position().clone();
+                let snapshot = snapshot.clone();
+                move |action, window: &mut Window, cx: &mut App| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.apply_marker_action(&snapshot, position.clone(), action, window, cx);
+                    });
+                }
+            };
+            let run_index = run.clone();
+            let hover = cx.theme().accent;
+            let checkbox = Checkbox::new(marker.id().clone())
+                .xsmall()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .accessibility_label(label)
+                .tooltip(label)
+                .checked(action == DiffAction::Unstage)
+                .disabled(busy)
+                .when(!busy, |checkbox| checkbox.hover(move |style| style.bg(hover)))
+                .on_change(move |_, window, cx| run_index(action, window, cx));
+            let mut row = h_flex().size_full().justify_center().gap_0p5();
+            row = row.child(div().w_5().h_full().block_mouse_except_scroll().child(checkbox));
+            if discardable {
+                let discard = DiffAction::discard_block();
+                let label = action_label(discard);
+                row = row.child(
+                    div().w_5().h_full().block_mouse_except_scroll().child(
+                        Button::new((marker.id().clone(), "discard"))
+                            .xsmall()
+                            .ghost()
+                            .size_full()
+                            .icon(action_icon(discard))
+                            .accessibility_label(label)
+                            .tooltip(label)
+                            .disabled(busy)
+                            .on_click(move |_, window, cx| run(discard, window, cx)),
+                    ),
+                );
+            }
+            row.into_any_element()
+        }))
     }
 
     fn block_controls(
@@ -111,15 +177,7 @@ impl DiffView {
         let pending = Rc::new(Cell::new(None));
         let surface = if let Some(split) = self.split_entity() {
             let split = split.clone();
-            let controls = self.block_controls(snapshot.clone(), cx).map(|(markers, render)| {
-                split.read(cx).gutter_controls(markers, move |marker| {
-                    render(marker)
-                        .ghost()
-                        .rounded(ButtonRounded::Small)
-                        .size_full()
-                        .into_any_element()
-                })
-            });
+            let controls = self.render_split_block_controls(split.read(cx), snapshot.clone(), cx);
             let right = pending.clone();
             let left = pending.clone();
             surface

@@ -122,6 +122,7 @@ messages! {
     no_changed_files: ("没有更改的文件", "No changed files"),
     no_repository_open: ("未打开仓库", "No repository open"),
     split: ("分栏", "Split"),
+    resize_diff_columns: ("调整 Diff 栏宽", "Resize diff columns"),
     unified: ("统一", "Unified"),
     previous_file: ("上一个文件", "Previous file"),
     next_file: ("下一个文件", "Next file"),

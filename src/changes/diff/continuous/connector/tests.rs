@@ -3,7 +3,7 @@ use std::ops::Range;
 use git2::Diff;
 use gpui_kit::{Bounds, Pixels, point, px, size};
 
-use crate::changes::diff::continuous::connector::{clipped_band, visible_changes};
+use crate::changes::diff::continuous::connector::{boundary_span, clipped_band, visible_changes};
 use crate::changes::diff::continuous::document::ContinuousDocument;
 
 fn document() -> ContinuousDocument {
@@ -56,14 +56,20 @@ fn omits_bands_outside_or_only_touching_the_vertical_clip() {
 fn keeps_a_connector_crossing_the_clip_even_when_both_ends_are_outside() {
     let track = bounds(0., 100.);
     let clip = bounds(30., 70.);
-    assert!(clipped_band(track, clip, span(10., 20.), span(80., 95.)).is_some());
-    assert!(clipped_band(track, clip, span(80., 95.), span(10., 20.)).is_some());
+    let above = span(-100_000., -90_000.);
+    let below = span(90_000., 100_000.);
+    assert!(clipped_band(track, clip, above.clone(), below.clone()).is_some());
+    assert!(clipped_band(track, clip, below, above).is_some());
 }
 
 #[test]
-fn permits_a_single_zero_width_side_for_additions_and_deletions() {
+fn joins_additions_and_deletions_to_boundary_lines_at_the_clip_edges() {
     let track = bounds(0., 100.);
     let clip = bounds(30., 70.);
-    assert!(clipped_band(track, clip, span(42., 42.), span(40., 58.)).is_some());
-    assert!(clipped_band(track, clip, span(40., 58.), span(42., 42.)).is_some());
+    let top = boundary_span(clip.top(), clip.top()..clip.bottom());
+    let bottom = boundary_span(clip.bottom(), clip.top()..clip.bottom());
+    assert_eq!(top, span(30., 31.));
+    assert_eq!(bottom, span(69., 70.));
+    assert!(clipped_band(track, clip, top, span(40., 58.)).is_some());
+    assert!(clipped_band(track, clip, span(40., 58.), bottom).is_some());
 }

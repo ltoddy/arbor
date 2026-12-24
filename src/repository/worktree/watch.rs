@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use async_channel::Receiver;
+use async_channel::{Receiver, Sender};
 use git2::{ErrorCode, Repository};
 use gpui_kit::BackgroundExecutor;
 use notify::event::{CreateKind, MetadataKind, ModifyKind, RemoveKind};
@@ -37,6 +37,18 @@ impl WatchChanges {
             self.paths.clear();
         } else {
             self.paths.insert(path.to_owned());
+        }
+    }
+
+    pub fn merge(&mut self, other: Self) {
+        self.history |= other.history;
+        self.diff |= other.diff;
+        if self.diff {
+            self.paths.clear();
+        } else {
+            for path in other.paths {
+                self.add_path(path);
+            }
         }
     }
 
@@ -75,12 +87,25 @@ impl RepositoryWatch {
     const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
     fn new(
-        watcher: Box<dyn Watcher + Send>,
+        watcher: Option<Box<dyn Watcher + Send>>,
         executor: BackgroundExecutor,
         signal: Receiver<()>,
         pending: Arc<Mutex<WatchChanges>>,
     ) -> Self {
-        Self { watcher: Some(watcher), executor, signal, pending }
+        Self { watcher, executor, signal, pending }
+    }
+
+    #[cfg(all(test, feature = "driver"))]
+    pub fn test_channel(
+        worktree: &Worktree,
+        executor: BackgroundExecutor,
+    ) -> (Self, impl Fn(Event) + use<>) {
+        let paths = WatchPaths::new(worktree).expect("resolve fixture watch paths");
+        let (send, signal) = async_channel::bounded(1);
+        let pending = Arc::new(Mutex::new(WatchChanges::default()));
+        let queue = Arc::clone(&pending);
+        let watch = Self::new(None, executor, signal, pending);
+        (watch, move |event| record_event(&paths, &event, &queue, &send))
     }
 
     pub async fn wait_for_event(&self) -> bool {
@@ -121,11 +146,7 @@ impl Worktree {
                 if !filter.retain_relevant_paths(&mut event) {
                     return;
                 }
-                let mut changes = batch.lock().expect("repository watch batch lock poisoned");
-                filter.paths.record(&event, &mut changes);
-                if !changes.is_empty() {
-                    let _ = send.try_send(());
-                }
+                record_event(&filter.paths, &event, &batch, &send);
             }
         };
         let watcher: Box<dyn Watcher + Send> =
@@ -137,7 +158,15 @@ impl Worktree {
                     Box::new(start::<PollWatcher>(roots, handler(), config)?)
                 },
             };
-        Ok(RepositoryWatch::new(watcher, executor, signal, pending))
+        Ok(RepositoryWatch::new(Some(watcher), executor, signal, pending))
+    }
+}
+
+fn record_event(paths: &WatchPaths, event: &Event, batch: &Mutex<WatchChanges>, send: &Sender<()>) {
+    let mut changes = batch.lock().expect("repository watch batch lock poisoned");
+    paths.record(event, &mut changes);
+    if !changes.is_empty() {
+        let _ = send.try_send(());
     }
 }
 

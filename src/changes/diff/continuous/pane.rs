@@ -17,7 +17,7 @@ use gpui_kit::{
 };
 
 use crate::changes::diff::continuous::document::ContinuousDocument;
-use crate::changes::diff::continuous::opposite;
+use crate::changes::diff::continuous::{LINE_TINT_OPACITY, opposite};
 
 #[cfg(test)]
 mod tests;
@@ -280,8 +280,8 @@ impl PaneRows {
         let first = changes.partition_point(|band| band.rows(self.side).end <= visible.start);
         let tint = side_color(self.side, theme);
         let base = crate::theme::editor_surface_theme(theme);
-        let paired = base.blend(theme.info.opacity(0.12));
-        let unpaired = base.blend(tint.opacity(0.12));
+        let paired = base.blend(theme.info.opacity(LINE_TINT_OPACITY));
+        let unpaired = base.blend(tint.opacity(LINE_TINT_OPACITY));
         let mut lines = Vec::new();
         for band in &changes[first..] {
             let rows = band.rows(self.side);

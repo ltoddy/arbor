@@ -445,11 +445,25 @@ impl ChangesView {
         match self.missing_diff_side() {
             Some(DiffSide::Original) => row.child(version().child(modified)),
             Some(DiffSide::Modified) => row.child(version().child(original)),
-            _ if self.diff.read(cx).mode() == DiffMode::Split => row
-                .child(
-                    version().w_1_2().border_r_1().border_color(cx.theme().border).child(original),
-                )
-                .child(version().w_1_2().child(modified)),
+            _ if self.diff.read(cx).mode() == DiffMode::Split => {
+                if let Some(split) = self.diff_view.read(cx).split_entity() {
+                    split.read(cx).columns(
+                        row,
+                        version().truncate().child(original),
+                        div().id("diff-versions-divider").test_support().h_full(),
+                        version().truncate().child(modified),
+                    )
+                } else {
+                    row.child(
+                        version()
+                            .w_1_2()
+                            .border_r_1()
+                            .border_color(cx.theme().border)
+                            .child(original),
+                    )
+                    .child(version().w_1_2().child(modified))
+                }
+            },
             _ => row.child(version().child(format!("{original} → {modified}"))),
         }
     }
