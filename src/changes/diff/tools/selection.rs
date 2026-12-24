@@ -63,12 +63,13 @@ impl DiffView {
     }
 
     pub fn set_location(&mut self, position: DiffLinePosition, cx: &mut Context<Self>) {
-        self.current_block = self
-            .model
-            .as_ref()
-            .and_then(|model| block_at_line(model, position.side(), position.line()));
+        self.current_block = self.block_at(&position);
         self.location = Some(position);
         cx.notify();
+    }
+
+    pub fn block_at(&self, position: &DiffLinePosition) -> Option<usize> {
+        block_at_line(self.model.as_ref()?, position.side(), position.line())
     }
 
     pub fn scope_patch(&self, scope: ToolScope) -> Option<PatchScope> {
@@ -244,6 +245,13 @@ impl DiffView {
         let Some(patch_scope) = self.scope_patch(scope) else {
             return;
         };
+        let revision = self.revision;
+        let destination = match (&patch_scope, action) {
+            (PatchScope::Block(index), DiffAction::Stage) => {
+                self.destination_after_stage(*index, cx)
+            },
+            _ => None,
+        };
         let root = self.root.clone();
         let request = DiffRequest::new(
             root.clone(),
@@ -261,6 +269,9 @@ impl DiffView {
                 this.write_task = None;
                 match result {
                     Ok(()) => {
+                        if this.revision == revision {
+                            this.pending_stage_destination = destination;
+                        }
                         cx.emit(DiffChangeApplied::new(root, target.path, group, action));
                         cx.notify();
                     },
@@ -272,6 +283,29 @@ impl DiffView {
             });
         }));
         cx.notify();
+    }
+
+    fn destination_after_stage(
+        &self,
+        index: usize,
+        cx: &Context<Self>,
+    ) -> Option<DiffLinePosition> {
+        let model = self.model.as_ref()?;
+        let next = model.blocks().get(index + 1)?;
+        let path = self.state.read(cx).files().first()?.path().clone();
+        let (side, line) = if let Some(line) = next.modified() {
+            (DiffSide::Modified, line)
+        } else {
+            let staged = model.blocks().get(index)?;
+            let shift = model
+                .source_lines()
+                .iter()
+                .filter(|line| staged.contains(line.position()))
+                .map(|line| i64::from(line.origin() == '+') - i64::from(line.origin() == '-'))
+                .sum::<i64>();
+            (DiffSide::Original, u32::try_from(i64::from(next.original()?) + shift).ok()?)
+        };
+        Some(DiffLinePosition::new(path, side, line as usize))
     }
 
     pub fn choose_block(&mut self, index: usize, cx: &mut Context<Self>) {

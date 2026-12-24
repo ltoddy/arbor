@@ -638,6 +638,65 @@ async fn split_diff_stages_and_unstages_only_the_clicked_block(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+async fn staging_a_block_reveals_the_next_block_in_the_same_file(cx: &mut TestAppContext) {
+    let fixture = TestWorktree::new("main");
+    let path = Path::new("file.txt");
+    let context = |label| (0..120).map(|i| format!("{label} {i}\n")).collect::<String>();
+    let first_gap = context("first gap");
+    let second_gap = context("second gap");
+    let tail = context("tail");
+    let original = format!("before\n{first_gap}delete me\n{second_gap}old last\n{tail}");
+    let modified = format!("after\nadded line\n{first_gap}{second_gap}new last\n{tail}");
+    fixture.write(path, original.as_bytes());
+    fixture.stage(path);
+    fixture.commit(Some("HEAD"), "Initial version", &[]);
+    fixture.write(path, modified.as_bytes());
+    let (handle, view) = open_changes_from_snapshot(fixture.worktree().root(), cx).await;
+    cx.wait_for(handle, Duration::from_secs(2), |_, cx| view.read(cx).patch_status.is_ready())
+        .await;
+
+    for count in [2, 1] {
+        cx.update_window(handle, |_, window, cx| {
+            for _ in 0..3 {
+                window.render_frame(cx);
+            }
+            assert!(window.try_find(("diff-apply", 1usize)).is_none());
+            window.click(("diff-apply", 0usize), cx);
+        })
+        .expect("stage the current block from the connector");
+        cx.wait_for(handle, Duration::from_secs(2), |_, cx| {
+            let view = view.read(cx);
+            view.patch_status.is_ready()
+                && view.diff_view.read(cx).block_count() == count
+                && view.selected.as_ref().is_some_and(|file| {
+                    file.path() == path && file.group() == ChangeGroup::Unstaged
+                })
+        })
+        .await;
+        cx.wait_for(handle, Duration::from_secs(2), |window, cx| {
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+            window.try_find(("diff-apply", 0usize)).is_some_and(|control| control.visible())
+        })
+        .await;
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                window.find("diff-block-selector").label(),
+                Some(i18n::block_position(1, count).as_str())
+            );
+        })
+        .expect("the next block is selected and its control is visible without scrolling");
+    }
+
+    let expected = format!("after\nadded line\n{first_gap}{second_gap}old last\n{tail}");
+    let mut index = fixture.repository().index().expect("open the index");
+    index.read(true).expect("refresh the index after both block operations");
+    let entry = index.get_path(path, 0).expect("read the staged file entry");
+    let blob = fixture.repository().find_blob(entry.id).expect("read the staged file");
+    assert_eq!(blob.content(), expected.as_bytes(), "leave the final block unstaged");
+}
+
+#[gpui_kit::test]
 async fn split_diff_keeps_long_block_controls_reachable_and_discards_only_that_block(
     cx: &mut TestAppContext,
 ) {

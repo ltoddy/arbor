@@ -89,6 +89,7 @@ pub struct DiffView {
     selected_count: usize,
     current_block: Option<usize>,
     location: Option<DiffLinePosition>,
+    pending_stage_destination: Option<DiffLinePosition>,
     search_input: Entity<InputState>,
     _search_subscription: Subscription,
     search_open: bool,
@@ -134,6 +135,7 @@ impl DiffView {
             selected_count: 0,
             current_block: None,
             location: None,
+            pending_stage_destination: None,
             search_input,
             _search_subscription: search_subscription,
             search_open: false,
@@ -155,6 +157,9 @@ impl DiffView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let stage_destination = self.pending_stage_destination.take().filter(|_| {
+            preserve_location && self.root == root && self.target.as_ref() == Some(&target)
+        });
         self.revision += 1;
         self.root = root;
         self.target = Some(target);
@@ -227,7 +232,10 @@ impl DiffView {
         self.state.update(cx, |state, cx| state.set_files(files, cx));
         self.sync_split_context(cx);
 
-        if let Some(position) = preserved_location {
+        let next_block = stage_destination.as_ref().and_then(|position| self.block_at(position));
+        if let Some(index) = next_block {
+            self.choose_block(index, cx);
+        } else if let Some(position) = preserved_location {
             self.set_location(position.clone(), cx);
             self.reveal_position(position, cx);
         } else {
