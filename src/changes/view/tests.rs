@@ -34,6 +34,7 @@ async fn open_changes_from_snapshot(
         gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             cx.new(|cx| {
                 let mut view = ChangesView::new(None, window, cx);
+                view.watch_enabled = false;
                 view.install_repository(snapshot, None, window, cx);
                 view
             })
@@ -255,6 +256,12 @@ async fn file_lists_open_their_own_diffs_and_only_worktree_files_can_be_staged(
         view.read(cx).selected.as_ref().is_some_and(|file| file.group() == ChangeGroup::Staged)
     })
     .await;
+    cx.update(|cx| {
+        assert!(
+            view.read(cx).watch_task.is_none(),
+            "staging must not start a native watcher in the fixture"
+        );
+    });
     let mut index = fixture.repository().index().expect("open the fixture index");
     index.read(true).expect("reload the index after staging");
     let entry = index.get_path(Path::new("file.txt"), 0).expect("read the staged file");
