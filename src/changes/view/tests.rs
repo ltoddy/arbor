@@ -212,6 +212,11 @@ async fn palettes_keep_aligned_gaps_and_resizable_panels(cx: &mut TestAppContext
 
             assert_eq!(cx.theme().background, rgb(window_color).into());
             assert_eq!(cx.theme().accent, rgb(selection_color).into());
+            assert_eq!(
+                cx.theme().scrollbar.a,
+                0.,
+                "the scrollbar track must not obscure Diff overview marks in {name}"
+            );
             let quads = window.painted_quads();
             let scale = window.scale_factor();
             for bounds in [sidebar, diff, history] {

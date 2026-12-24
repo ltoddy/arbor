@@ -232,6 +232,7 @@ impl Palette {
         colors.success = Some(hex(self.success));
         colors.danger = Some(hex(self.danger));
         colors.warning = Some(hex(self.warning));
+        colors.scrollbar = Some(hex(TRANSPARENT));
         colors.scrollbar_thumb = Some(hex(self.scrollbar_thumb));
         colors.scrollbar_thumb_hover = Some(hex(self.scrollbar_thumb_hover));
 
