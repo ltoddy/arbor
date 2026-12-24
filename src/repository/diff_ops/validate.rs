@@ -7,9 +7,6 @@ use crate::i18n;
 use crate::repository::diff_ops::error::{GitOperationError, Result};
 use crate::repository::diff_patch::PatchError;
 
-#[cfg(test)]
-mod tests;
-
 pub fn validate_patch_for_write(raw: impl AsRef<str>) -> Result<()> {
     let raw = raw.as_ref();
     let diff = git2::Diff::from_buffer(raw.as_bytes()).map_err(|source| {

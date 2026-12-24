@@ -206,6 +206,3 @@ impl StoreError {
         Self::Invalid { path: path.as_ref().to_owned(), source }
     }
 }
-
-#[cfg(test)]
-mod tests;

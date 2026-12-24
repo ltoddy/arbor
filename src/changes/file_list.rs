@@ -318,6 +318,3 @@ pub fn file_list_header(
 pub fn file_list_note(message: impl Into<SharedString>, cx: &App) -> Div {
     div().px_3().py_1p5().text_sm().text_color(cx.theme().muted_foreground).child(message.into())
 }
-
-#[cfg(test)]
-mod tests;

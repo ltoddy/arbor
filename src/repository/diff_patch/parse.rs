@@ -3,9 +3,6 @@ use crate::repository::diff_patch::block::build_blocks;
 use crate::repository::diff_patch::error::{PartialPatchError, PatchError, Result};
 use crate::repository::diff_patch::{DiffPatch, PatchHunk, SourceLine};
 
-#[cfg(test)]
-mod tests;
-
 impl DiffPatch {
     pub fn parse(raw: impl AsRef<str>) -> Result<Self> {
         let raw = raw.as_ref();

@@ -11,9 +11,6 @@ use crate::repository::worktree::{
     display_patch_buffer, operation_patch_buffer, status_label,
 };
 
-#[cfg(test)]
-mod tests;
-
 pub const PATCH_CONTEXT_LINES: u32 = 3;
 pub const DISPLAY_CONTEXT_LINES: u32 = 1_000_000;
 

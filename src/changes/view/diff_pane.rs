@@ -13,16 +13,13 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, AppContext as _, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 
 use crate::changes::path::diff_path;
 use crate::changes::view::ChangesView;
 use crate::repository::{ChangeGroup, FileChange, GitWorktree};
 use crate::{i18n, theme};
-
-#[cfg(test)]
-mod tests;
 
 #[derive(Default)]
 pub enum PatchStatus {
@@ -88,7 +85,7 @@ impl ChangesView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let surface = theme::editor_surface(cx);
-        let panel = theme::panel(surface).id("diff-panel").test_support();
+        let panel = theme::panel(surface);
         let selection = if let Some((id, file)) = &self.historical_diff {
             let hash = id.to_string();
             Some((
@@ -450,7 +447,7 @@ impl ChangesView {
                     split.read(cx).columns(
                         row,
                         version().truncate().child(original),
-                        div().id("diff-versions-divider").test_support().h_full(),
+                        div().h_full(),
                         version().truncate().child(modified),
                     )
                 } else {

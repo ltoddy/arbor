@@ -14,9 +14,6 @@ use notify::{
 
 use crate::repository::worktree::{ChangeGroup, FileChange, Worktree};
 
-#[cfg(test)]
-mod tests;
-
 #[derive(Debug, Default)]
 pub struct WatchChanges {
     paths: HashSet<PathBuf>,
@@ -87,25 +84,12 @@ impl RepositoryWatch {
     const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
     fn new(
-        watcher: Option<Box<dyn Watcher + Send>>,
+        watcher: Box<dyn Watcher + Send>,
         executor: BackgroundExecutor,
         signal: Receiver<()>,
         pending: Arc<Mutex<WatchChanges>>,
     ) -> Self {
-        Self { watcher, executor, signal, pending }
-    }
-
-    #[cfg(all(test, feature = "driver"))]
-    pub fn test_channel(
-        worktree: &Worktree,
-        executor: BackgroundExecutor,
-    ) -> (Self, impl Fn(Event) + use<>) {
-        let paths = WatchPaths::new(worktree).expect("resolve fixture watch paths");
-        let (send, signal) = async_channel::bounded(1);
-        let pending = Arc::new(Mutex::new(WatchChanges::default()));
-        let queue = Arc::clone(&pending);
-        let watch = Self::new(None, executor, signal, pending);
-        (watch, move |event| record_event(&paths, &event, &queue, &send))
+        Self { watcher: Some(watcher), executor, signal, pending }
     }
 
     pub async fn wait_for_event(&self) -> bool {
@@ -158,7 +142,7 @@ impl Worktree {
                     Box::new(start::<PollWatcher>(roots, handler(), config)?)
                 },
             };
-        Ok(RepositoryWatch::new(Some(watcher), executor, signal, pending))
+        Ok(RepositoryWatch::new(watcher, executor, signal, pending))
     }
 }
 

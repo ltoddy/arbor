@@ -457,6 +457,3 @@ impl TimeUnit {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

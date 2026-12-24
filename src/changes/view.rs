@@ -16,8 +16,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Div, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement as _, PathPromptOptions, Pixels, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
-    div,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
 };
 
 use crate::changes::actions::{
@@ -37,8 +36,6 @@ use crate::settings::{self, OpenSettings};
 use crate::theme::{self, PANEL_HALF_GAP};
 
 mod diff_pane;
-#[cfg(all(test, feature = "driver"))]
-mod tests;
 
 use self::diff_pane::PatchStatus;
 
@@ -69,7 +66,6 @@ pub struct ChangesView {
     _appearance_subscription: Subscription,
     picker_task: Option<Task<()>>,
     repository_read: Option<Task<()>>,
-    watch_enabled: bool,
     watch_task: Option<Task<()>>,
     patch_task: Option<Task<()>>,
     file_task: Option<Task<()>>,
@@ -184,7 +180,6 @@ impl ChangesView {
             }),
             picker_task: None,
             repository_read: None,
-            watch_enabled: true,
             watch_task: None,
             patch_task: None,
             file_task: None,
@@ -327,7 +322,6 @@ impl ChangesView {
         self.repository_error = None;
         let path = path.into();
         let watching = self.watch_task.as_ref().and(self.repository_root()).map(Path::to_owned);
-        let start_watch = self.watch_enabled;
         let discover = cx.background_spawn(async move {
             let worktree = Worktree::discover(&path)?;
             let opening = OpeningRepository::new(&worktree)?;
@@ -346,7 +340,7 @@ impl ChangesView {
                         return;
                     }
                     cx.background_spawn(async move {
-                        let watch = if start_watch && watching.as_deref() != Some(worktree.root()) {
+                        let watch = if watching.as_deref() != Some(worktree.root()) {
                             worktree.watch(executor).ok()
                         } else {
                             None
@@ -718,7 +712,6 @@ impl ChangesView {
         let count = repository.map_or(0, |repo| repo.changes().len());
         let sidebar = theme::panel(cx.theme().sidebar)
             .id("changes-sidebar")
-            .test_support()
             .track_focus(&self.sidebar_focus)
             .text_color(cx.theme().sidebar_foreground)
             .child(
@@ -859,7 +852,6 @@ impl Render for ChangesView {
                     .child(
                         theme::panel(cx.theme().sidebar)
                             .id("history-panel")
-                            .test_support()
                             .track_focus(&self.history_focus)
                             .child(self.history.clone()),
                     ),

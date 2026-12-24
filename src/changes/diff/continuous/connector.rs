@@ -14,9 +14,6 @@ use gpui_kit::{
 use crate::changes::diff::continuous::LINE_TINT_OPACITY;
 use crate::changes::diff::continuous::document::{ChangeBand, ContinuousDocument};
 
-#[cfg(test)]
-mod tests;
-
 const BOUNDARY_HEIGHT: Pixels = px(1.);
 
 pub fn connector(

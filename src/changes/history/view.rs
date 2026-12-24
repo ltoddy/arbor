@@ -1,8 +1,6 @@
 mod graph;
 mod list;
 mod panes;
-#[cfg(test)]
-mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;

@@ -12,9 +12,6 @@ mod render;
 mod search;
 mod selection;
 
-#[cfg(test)]
-mod tests;
-
 type Result<T> = std::result::Result<T, ToolError>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

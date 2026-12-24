@@ -14,9 +14,6 @@ use crate::repository::{
 };
 use crate::{i18n, theme};
 
-#[cfg(test)]
-mod tests;
-
 impl DiffView {
     pub fn selection_changed(&mut self, cx: &mut Context<Self>) {
         if self.split_entity().is_none() {

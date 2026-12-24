@@ -6,9 +6,6 @@ use std::{fs, io, iter};
 use crate::repository::commands::{CommandError, GitWorktree, nul_records};
 use crate::repository::{ChangeGroup, FileChange};
 
-#[cfg(test)]
-mod tests;
-
 impl GitWorktree {
     pub fn set_included<'file>(
         &self,

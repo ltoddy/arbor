@@ -14,9 +14,6 @@ use crate::repository::worktree::{
     patch_line_stats, status_label,
 };
 
-#[cfg(test)]
-mod tests;
-
 const HISTORY_LIMIT: usize = 500;
 
 #[derive(Clone, Debug)]

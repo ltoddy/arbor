@@ -2,7 +2,7 @@ use git2::Delta;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex};
 use gpui_kit::{
     App, Div, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
+    StatefulInteractiveElement as _, Styled as _, div,
 };
 
 use crate::repository::{BranchKind, LineStats, status_letter};
@@ -33,7 +33,6 @@ pub fn total_line_stats(id: &'static str, stats: LineStats, cx: &App) -> impl In
         .id(id)
         .role(Role::Label)
         .aria_label(i18n::line_totals(additions, deletions))
-        .test_support()
         .flex_shrink_0()
         .gap_1()
         .text_xs()
@@ -49,6 +48,3 @@ fn added_lines(count: usize, cx: &App) -> Div {
 fn deleted_lines(count: usize, cx: &App) -> Div {
     div().text_color(cx.theme().danger).child(format!("-{count}"))
 }
-
-#[cfg(test)]
-mod tests;

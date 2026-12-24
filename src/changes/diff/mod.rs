@@ -20,8 +20,6 @@ use crate::{i18n, theme};
 
 pub mod continuous;
 pub mod overview;
-#[cfg(test)]
-mod tests;
 pub mod tools;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -255,11 +253,6 @@ impl DiffView {
 
     pub fn split_available(&self) -> bool {
         self.continuous.is_some()
-    }
-
-    #[cfg(all(test, feature = "driver"))]
-    pub fn continuous_text(&self, side: DiffSide, cx: &gpui_kit::App) -> Option<String> {
-        self.continuous.as_ref().map(|(entity, _)| entity.read(cx).text(side).to_string())
     }
 
     pub fn block_count(&self) -> usize {

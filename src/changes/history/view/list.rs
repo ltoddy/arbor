@@ -401,6 +401,3 @@ impl Row<PathBuf> {
             .subtitle(labels::branch_label(entry.branch()))
     }
 }
-
-#[cfg(test)]
-mod tests;

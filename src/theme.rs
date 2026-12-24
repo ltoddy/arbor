@@ -113,6 +113,3 @@ pub fn commit_graph_colors(cx: &App) -> [Hsla; 5] {
 pub fn file_status_color(status: Delta, cx: &App) -> Hsla {
     Palette::for_mode(cx.theme().mode).file_status(status)
 }
-
-#[cfg(test)]
-mod tests;

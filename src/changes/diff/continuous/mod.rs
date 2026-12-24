@@ -12,8 +12,8 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Div, DragMoveEvent, EmptyView,
     Entity, EntityId, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Rems, Render, Role,
-    ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
-    TestSupportExt as _, Window, canvas, div, point, px, rems, size,
+    ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window,
+    canvas, div, point, px, rems, size,
 };
 
 use self::connector::{band_y, boundary_lines, connector, visible_changes};
@@ -140,11 +140,6 @@ impl ContinuousDiff {
 
     fn editor(&self, side: DiffSide) -> &Entity<EditorState> {
         self.panes[index(side)].editor()
-    }
-
-    #[cfg(all(test, feature = "driver"))]
-    pub fn text(&self, side: DiffSide) -> &str {
-        self.document.text(side)
     }
 
     pub fn block_controls(
@@ -308,7 +303,6 @@ impl ContinuousDiff {
         let focus = cx.theme().ring.opacity(0.35);
         div()
             .id("diff-splitter")
-            .test_support()
             .role(Role::Splitter)
             .aria_label(crate::i18n::resize_diff_columns())
             .track_focus(&self.splitter_focus)

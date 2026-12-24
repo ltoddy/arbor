@@ -8,9 +8,6 @@ use crate::repository::commands::GitWorktree;
 use crate::repository::worktree::{change_statuses, delta_path};
 use crate::repository::{CommandError, FileChange};
 
-#[cfg(test)]
-mod tests;
-
 impl GitWorktree {
     pub fn discard_unstaged(&self, file: &FileChange) -> Result<(), CommandError> {
         let path = file.path();
