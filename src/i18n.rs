@@ -156,7 +156,7 @@ messages! {
     discard_failed: ("无法丢弃未暂存更改", "Couldn’t discard unstaged changes"),
     copy_file_path: ("复制文件路径", "Copy file path"),
 
-    filter_refs: ("筛选引用", "Filter refs"),
+    filter_refs: ("分支或标签", "Branch or tag"),
     search_commits: ("搜索提交", "Search commits"),
     no_matching_refs: ("没有匹配的引用", "No matching refs"),
     no_commits_yet: ("暂无提交", "No commits yet"),
@@ -183,6 +183,9 @@ messages! {
     local_ref: ("本地", "Local"),
     remote_ref: ("远程", "Remote"),
     tags_ref: ("标签", "Tags"),
+    current_head: ("HEAD（当前分支）", "HEAD (Current branch)"),
+    current_branch: ("当前分支", "Current branch"),
+    remote_default_branch: ("远程默认分支", "Remote default branch"),
     detached_head: ("分离 HEAD", "Detached HEAD"),
     unknown_head: ("未知 HEAD", "Unknown HEAD"),
 

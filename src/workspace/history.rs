@@ -1,6 +1,7 @@
 mod commit_graph;
 mod messages;
 mod paging;
+mod refs;
 mod rows;
 mod tabs;
 mod worktrees;
@@ -22,7 +23,8 @@ use gpui_kit::{
 };
 
 use self::paging::{CommitUpdate, Paging};
-use self::rows::{DockList, RefKey, Row, Rows, new_list, select_index};
+use self::refs::{RefKey, RefTree};
+use self::rows::{DockList, Rows, new_list, select_index};
 use self::worktrees::Worktrees;
 use crate::repository::{
     CommitDetails, CommitEntry, CommitFile, History, LineStats, RefEntry, Worktree,
@@ -105,7 +107,7 @@ pub struct HistoryView {
     details: Details,
     ref_filter: Entity<InputState>,
     commit_search: Entity<InputState>,
-    refs: Rows<Option<RefKey>>,
+    refs: RefTree,
     commits: Rows<Oid>,
     files: Entity<ListState<FileList>>,
     worktrees: Worktrees,
@@ -123,16 +125,16 @@ impl HistoryView {
         let ref_filter = cx.new(|cx| InputState::new(window, cx).placeholder(i18n::filter_refs()));
         let commit_search =
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n::search_commits()));
-        let refs: Rows<Option<RefKey>> = new_list(i18n::no_matching_refs(), window, cx);
+        let refs = RefTree::new(cx);
         let commits: Rows<Oid> = new_list(i18n::no_commits_yet(), window, cx);
         let files = FileList::state(window, cx);
         let worktrees: Rows<PathBuf> = new_list(i18n::no_worktrees(), window, cx);
         let subscriptions = vec![
             cx.observe_global_in::<Theme>(window, Self::refresh_locale),
             cx.subscribe_in(&ref_filter, window, |this, _, event, window, cx| match event {
-                InputEvent::Change => this.filter_refs(window, cx),
+                InputEvent::Change => this.filter_refs(cx),
                 InputEvent::PressEnter { .. } => {
-                    this.refs.update(cx, |list, cx| list.focus(window, cx))
+                    this.refs.state().update(cx, |tree, cx| tree.focus(window, cx))
                 },
                 _ => {},
             }),
@@ -143,23 +145,18 @@ impl HistoryView {
                 },
                 _ => {},
             }),
-            cx.subscribe_in(&refs, window, |this, list, event, window, cx| {
-                if this.history_refs.is_none() {
-                    return;
-                }
-                let selection = match *event {
-                    ListEvent::Select(ix) | ListEvent::Confirm(ix) => {
-                        let Some(row) = list.read(cx).delegate().row(ix) else { return };
-                        row.value().clone()
-                    },
-                    ListEvent::Cancel => None,
-                };
-                if this.selected_ref != selection {
+            cx.observe_in(refs.state(), window, |this, _, window, cx| {
+                if this.history_refs.is_some()
+                    && let Some(selection) = this.refs.selection(cx)
+                    && this.selected_ref != selection
+                {
                     this.selected_ref = selection;
                     this.filter_commits(window, cx);
                 }
-                if matches!(event, ListEvent::Cancel) {
-                    this.filter_refs(window, cx);
+            }),
+            cx.subscribe(refs.state(), |this, _, event, cx| {
+                if this.ref_filter.read(cx).value().trim().is_empty() {
+                    this.refs.remember_expansion(event);
                 }
             }),
             cx.subscribe_in(&commits, window, |this, list, event, window, cx| {
@@ -225,6 +222,7 @@ impl HistoryView {
             self.history_refs = None;
             self.history_commits.clear();
             self.selected_ref = None;
+            self.refs.clear_expansion();
             self.reset_details(None);
         }
         self.worktrees.invalidate(changed);
@@ -243,18 +241,8 @@ impl HistoryView {
         self.commit_search.update(cx, |input, cx| {
             input.set_placeholder(i18n::search_commits(), window, cx);
         });
+        self.filter_refs(cx);
         if let Some(refs) = &self.history_refs {
-            let query = self.ref_filter.read(cx).value().trim().to_lowercase();
-            self.refs.update(cx, |list, cx| {
-                let rows = std::iter::once(Row::new("all-refs", None, i18n::all_refs()))
-                    .chain(refs.iter().map(Row::reference));
-                let mut delegate = DockList::new(rows, i18n::no_matching_refs());
-                delegate.filter(|row| row.matches_query(query.as_str()), i18n::no_matching_refs());
-                let selected = delegate.index_of(&self.selected_ref);
-                *list.delegate_mut() = delegate;
-                list.set_selected_index(selected, window, cx);
-                cx.notify();
-            });
             let searched = !self.commit_search.read(cx).value().trim().is_empty();
             let scoped = self.selected_ref.is_some();
             let exhausted = matches!(self.paging, Paging::Exhausted);
@@ -295,14 +283,12 @@ impl HistoryView {
         cx.notify();
     }
 
-    fn filter_refs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let query = self.ref_filter.read(cx).value().trim().to_lowercase();
-        self.refs.update(cx, |list, cx| {
-            let delegate = list.delegate_mut();
-            delegate.filter(|row| row.matches_query(&query), i18n::no_matching_refs());
-            let ix = delegate.index_of(&self.selected_ref);
-            select_index(list, ix, window, cx);
-        });
+    fn filter_refs(&mut self, cx: &mut Context<Self>) {
+        if let Some(refs) = &self.history_refs {
+            let query = self.ref_filter.read(cx).value().trim().to_lowercase();
+            self.refs.rebuild(refs, query.as_str(), self.selected_ref.as_ref(), cx);
+            cx.notify();
+        }
     }
 
     fn filter_commits(&mut self, window: &mut Window, cx: &mut Context<Self>) {

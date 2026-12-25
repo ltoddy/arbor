@@ -27,11 +27,12 @@ impl HistoryView {
             h_resizable("history-log-columns")
                 .with_state(&self.log_split)
                 .child(
-                    resizable_panel().w(relative(0.18)).size_range(unit * 6. ..unit * 18.).child(
+                    resizable_panel().w(relative(0.18)).size_range(unit * 6. ..unit * 28.).child(
                         pane_column()
+                            .bg(cx.theme().sidebar)
                             .text_color(cx.theme().sidebar_foreground)
                             .child(search_field(i18n::filter_refs(), &self.ref_filter, cx))
-                            .child(list_panel("history-refs", &self.refs, window, cx)),
+                            .child(self.render_refs(cx)),
                     ),
                 )
                 .child(

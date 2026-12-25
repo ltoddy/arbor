@@ -11,7 +11,7 @@ use gpui_kit::{
 
 use crate::i18n;
 use crate::repository::{CommitEntry, History, RefEntry, RepositoryError, Worktree};
-use crate::workspace::history::rows::{DockList, Row, select_index};
+use crate::workspace::history::rows::{DockList, select_index};
 use crate::workspace::history::{HistoryView, ancestors, messages};
 
 #[derive(Default)]
@@ -127,16 +127,11 @@ impl HistoryView {
         {
             self.selected_ref = None;
         }
-        let refs = std::iter::once(Row::new("all-refs", None, i18n::all_refs()))
-            .chain(history.refs().iter().map(Row::reference));
-        self.refs.update(cx, |list, _| {
-            *list.delegate_mut() = DockList::new(refs, i18n::no_matching_refs());
-        });
         self.history_refs = Some(history.refs().to_vec());
         self.history_commits = commits;
         self.history = has_more.then_some(history);
         self.paging = Paging::ready(has_more);
-        self.filter_refs(window, cx);
+        self.filter_refs(cx);
         self.update_commits(update, window, cx);
     }
 

@@ -256,26 +256,6 @@ pub fn select_index<D: ListDelegate>(
     cx.notify();
 }
 
-#[derive(Clone, PartialEq, Eq)]
-pub struct RefKey {
-    name: SharedString,
-    kind: &'static str,
-}
-
-impl RefKey {
-    fn new(entry: &RefEntry) -> Self {
-        Self { name: SharedString::from(entry.name()), kind: entry.kind() }
-    }
-
-    pub fn name(&self) -> &SharedString {
-        &self.name
-    }
-
-    pub fn matches(&self, entry: &RefEntry) -> bool {
-        self.kind == entry.kind() && self.name.as_ref() == entry.name()
-    }
-}
-
 pub struct Row<T> {
     key: SharedString,
     value: T,
@@ -319,13 +299,6 @@ impl<T> Row<T> {
         let text = text.into();
         self.push_search_text(text.as_str());
         self.subtitle = Some(text);
-        self
-    }
-
-    fn trailing(mut self, text: impl Into<SharedString>) -> Self {
-        let text = text.into();
-        self.push_search_text(text.as_str());
-        self.trailing = Some(text);
         self
     }
 
@@ -452,15 +425,6 @@ impl Row<Oid> {
         row.search.push_str(&row.key);
         row.commit = Some(commit);
         row
-    }
-}
-
-impl Row<Option<RefKey>> {
-    pub fn reference(entry: &RefEntry) -> Self {
-        let key = RefKey::new(entry);
-        let title = key.name.clone();
-        Self::new(format!("{}:{}", key.kind, key.name), Some(key), title)
-            .trailing(SharedString::new_static(i18n::ref_kind(entry.kind())))
     }
 }
 

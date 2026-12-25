@@ -1,7 +1,9 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::thread;
 
 use async_channel::{Receiver, Sender};
+use git2::string_array::StringArray;
 use git2::{
     Commit, Delta, Diff, DiffDelta, DiffFindOptions, DiffOptions, ErrorCode, Oid, Repository,
     Revwalk, Sort,
@@ -16,6 +18,7 @@ use crate::repository::worktree::{
 };
 
 const HISTORY_PAGE_SIZE: usize = 150;
+const REMOTE_REF_PREFIX: &[u8] = b"refs/remotes/";
 type PageResult = Result<HistoryPage, RepositoryError>;
 type HistoryReply = Sender<PageResult>;
 
@@ -167,11 +170,25 @@ pub struct RefEntry {
     name: String,
     id: Oid,
     kind: &'static str,
+    remote_name: Option<String>,
+    current_branch: bool,
+    remote_default: bool,
+    detached_head: bool,
+    remote_head_alias: bool,
 }
 
 impl RefEntry {
     fn new(name: &[u8], id: Oid, kind: &'static str) -> Self {
-        Self { name: String::from_utf8_lossy(name).into_owned(), id, kind }
+        Self {
+            name: String::from_utf8_lossy(name).into_owned(),
+            id,
+            kind,
+            remote_name: None,
+            current_branch: false,
+            remote_default: false,
+            detached_head: false,
+            remote_head_alias: false,
+        }
     }
 
     pub fn name(&self) -> &str {
@@ -184,6 +201,26 @@ impl RefEntry {
 
     pub fn kind(&self) -> &'static str {
         self.kind
+    }
+
+    pub fn remote_name(&self) -> Option<&str> {
+        self.remote_name.as_deref()
+    }
+
+    pub fn is_current_branch(&self) -> bool {
+        self.current_branch
+    }
+
+    pub fn is_remote_default(&self) -> bool {
+        self.remote_default
+    }
+
+    pub fn is_detached_head(&self) -> bool {
+        self.detached_head
+    }
+
+    pub fn is_remote_head_alias(&self) -> bool {
+        self.remote_head_alias
     }
 }
 
@@ -427,16 +464,25 @@ impl Worktree {
         let mut walk = repository.revwalk()?;
         walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
         let mut refs = Vec::new();
-        match repository.head() {
+        let head = match repository.head() {
             Ok(head) => {
                 let id = head.peel_to_commit()?.id();
                 walk.push(id)?;
-                refs.push(RefEntry::new(b"HEAD", id, "HEAD"));
+                let mut entry = RefEntry::new(b"HEAD", id, "HEAD");
+                entry.detached_head = head.name_bytes() == b"HEAD";
+                refs.push(entry);
+                Some(head)
             },
             Err(error) if matches!(error.code(), ErrorCode::UnbornBranch | ErrorCode::NotFound) => {
+                None
             },
             Err(error) => return Err(error),
-        }
+        };
+        let current_branch =
+            head.as_ref().filter(|head| head.is_branch()).map(|head| head.name_bytes());
+        let remotes = repository.remotes().ok();
+        let mut remote_branches = HashMap::new();
+        let mut remote_heads = Vec::new();
         for reference in repository.references()? {
             let reference = reference?;
             let Ok(commit) = reference.peel_to_commit() else {
@@ -447,13 +493,37 @@ impl Worktree {
             let name = reference.name_bytes();
             for (prefix, kind) in [
                 (b"refs/heads/".as_slice(), "Local"),
-                (b"refs/remotes/", "Remote"),
+                (REMOTE_REF_PREFIX, "Remote"),
                 (b"refs/tags/", "Tags"),
             ] {
-                if let Some(name) = name.strip_prefix(prefix) {
-                    refs.push(RefEntry::new(name, id, kind));
+                if let Some(short_name) = name.strip_prefix(prefix) {
+                    let mut entry = RefEntry::new(short_name, id, kind);
+                    entry.current_branch = current_branch == Some(name);
+                    if kind == "Remote" {
+                        let remote = remote_name_bytes(short_name, remotes.as_ref());
+                        entry.remote_name =
+                            remote.map(|name| String::from_utf8_lossy(name).into_owned());
+                        if let Some(target) = reference.symbolic_target_bytes() {
+                            if let Some(remote) = remote
+                                && short_name.strip_suffix(b"/HEAD") == Some(remote)
+                                && let Some(target) = target.strip_prefix(REMOTE_REF_PREFIX)
+                                && remote_name_bytes(target, remotes.as_ref()) == Some(remote)
+                            {
+                                remote_heads.push((refs.len(), target.to_vec()));
+                            }
+                        } else {
+                            remote_branches.insert(short_name.to_vec(), refs.len());
+                        }
+                    }
+                    refs.push(entry);
                     break;
                 }
+            }
+        }
+        for (alias_index, target) in remote_heads {
+            if let Some(&target_index) = remote_branches.get(&target) {
+                refs[alias_index].remote_head_alias = true;
+                refs[target_index].remote_default = true;
             }
         }
         refs.sort_unstable_by(|a, b| {
@@ -507,6 +577,15 @@ impl Worktree {
         #[cfg(not(unix))]
         None
     }
+}
+
+fn remote_name_bytes<'a>(name: &'a [u8], remotes: Option<&'a StringArray>) -> Option<&'a [u8]> {
+    remotes
+        .into_iter()
+        .flat_map(StringArray::iter_bytes)
+        .filter(|&remote| name.strip_prefix(remote).is_some_and(|rest| rest.starts_with(b"/")))
+        .max_by_key(|remote| remote.len())
+        .or_else(|| name.iter().position(|&byte| byte == b'/').map(|end| &name[..end]))
 }
 
 fn commit_author(commit: &Commit<'_>) -> String {
