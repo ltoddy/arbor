@@ -18,7 +18,7 @@ use self::prepared::SplitSource;
 use self::split::{CENTERED_SPLIT, SplitChanged, SplitDiff, SplitSelection};
 use self::split_document::SplitDocument;
 use self::unified_overview::UnifiedOverview;
-use crate::repository::{ChangeGroup, DiffAction, DiffExtent, DiffPatch};
+use crate::repository::{ChangeGroup, DiffAction, DiffExtent, DiffPatch, LineStats};
 use crate::{i18n, theme};
 
 mod content;
@@ -367,8 +367,13 @@ impl DiffView {
         cx.notify();
     }
 
-    pub fn changed_lines(&self, cx: &App) -> usize {
-        self.state.read(cx).files().iter().map(|file| file.additions() + file.deletions()).sum()
+    pub fn line_stats(&self, cx: &App) -> LineStats {
+        self.state.read(cx).files().iter().fold(LineStats::default(), |stats, file| {
+            LineStats::new(
+                stats.additions() + file.additions(),
+                stats.deletions() + file.deletions(),
+            )
+        })
     }
 
     fn read_only(&self) -> bool {

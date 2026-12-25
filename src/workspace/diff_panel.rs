@@ -18,7 +18,7 @@ use gpui_kit::{
 
 use crate::repository::{ChangeGroup, FileChange, ImageDiff, ImageSide};
 use crate::workspace::WorkspaceView;
-use crate::workspace::labels::diff_path;
+use crate::workspace::labels::{diff_path, total_line_stats};
 use crate::{i18n, theme};
 
 #[derive(Default)]
@@ -219,8 +219,8 @@ impl WorkspaceView {
         let split_available = ready && view.split_available() && !view.split_loading();
         let split_label = view.split_mode_label();
         let reports_all_changes = view.reports_all_changes();
-        let differences = view.changed_lines(cx);
-        let navigable = self.patch_status.is_ready() && differences > 0;
+        let line_stats = view.line_stats(cx);
+        let navigable = ready && (line_stats.additions() > 0 || line_stats.deletions() > 0);
         let showing_images = matches!(self.patch_status, PatchStatus::Images(_));
         let block_selector = (!showing_images)
             .then(|| self.diff_view.update(cx, |view, cx| view.block_selector(cx)));
@@ -367,18 +367,10 @@ impl WorkspaceView {
                         (following < total).then_some(following),
                     ))
             }))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_right()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .children(
-                        (navigable && reports_all_changes)
-                            .then(|| i18n::changed_lines(differences)),
-                    ),
+            .child(div().flex_1().min_w_0())
+            .children(
+                (navigable && reports_all_changes)
+                    .then(|| total_line_stats("diff-line-totals", line_stats, cx)),
             )
             .children(file_index_button)
             .children(discard)

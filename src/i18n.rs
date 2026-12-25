@@ -221,7 +221,6 @@ messages! {
     changes_count(count): ("{count} 个更改", "{count} changes"),
     line_totals(additions, deletions): ("共新增 {additions} 行，删除 {deletions} 行", "Total lines: {additions} added, {deletions} deleted"),
     file_position(position, total): ("{position}/{total} 个文件", "{position}/{total} files"),
-    changed_lines(count): ("{count} 行更改", "{count} changed lines"),
     commit_short(hash): ("提交 {hash}", "Commit {hash}"),
     detached_at(id): ("分离于 {id}", "Detached at {id}"),
     couldnt_read_commit(error): ("无法读取提交：{error}", "Couldn’t read commit: {error}"),
