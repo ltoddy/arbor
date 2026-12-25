@@ -31,7 +31,6 @@ gpui-kit = { version = "1.1", default-features = false, features = [
     "tree-sitter-html",
     "tree-sitter-java",
     "tree-sitter-javascript",
-    "tree-sitter-jsdoc",
     "tree-sitter-make",
     "tree-sitter-markdown",
     "tree-sitter-python",
@@ -42,7 +41,7 @@ gpui-kit = { version = "1.1", default-features = false, features = [
     "tree-sitter-typescript",
     "tree-sitter-yaml",
 ] }
-image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 jiff = "1.1"
 notify = "9"
 serde = { version = "1", features = ["derive"] }
