@@ -2,15 +2,16 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use git2::{Delta, Oid};
-use gpui_kit::component::button::Button;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::diff::{DiffMode, DiffSide};
 use gpui_kit::component::list::{List, ListEvent, ListState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
-    v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, TitleBar,
+    WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -109,6 +110,7 @@ pub struct WorkspaceView {
 #[derive(Clone, Copy)]
 enum OpenOrigin {
     Explicit,
+    Recent,
     Restore,
     Refresh,
 }
@@ -613,10 +615,11 @@ impl WorkspaceView {
         self.repository_error = None;
         let executor = cx.background_executor().clone();
         let discover = cx.background_spawn(async move {
-            let worktree = if matches!(origin, OpenOrigin::Refresh) {
-                Worktree::open(&path)?
-            } else {
-                Worktree::discover(&path)?
+            let worktree = match origin {
+                OpenOrigin::Explicit => Worktree::discover(&path)?,
+                OpenOrigin::Recent | OpenOrigin::Restore | OpenOrigin::Refresh => {
+                    Worktree::open(&path)?
+                },
             };
             let opening = OpeningRepository::new(&worktree)?;
             let watch = worktree.watch(executor);
@@ -650,6 +653,10 @@ impl WorkspaceView {
                         this.advance_after_index = None;
                         match origin {
                             OpenOrigin::Explicit => this.show_repository_error(error, window, cx),
+                            OpenOrigin::Recent => {
+                                this.repository_error =
+                                    Some(i18n::couldnt_open_recent_project(error).into());
+                            },
                             OpenOrigin::Refresh => {
                                 this.snapshot_invalid = true;
                                 this.repository_error = Some(error.to_string().into());
@@ -1085,7 +1092,90 @@ impl WorkspaceView {
         )
     }
 
-    fn toolbar(&self, cx: &Context<Self>) -> Div {
+    fn switch_project(&mut self, path: PathBuf, window: &Window, cx: &mut Context<Self>) {
+        if !self.repository_busy(cx) && self.repository_root() != Some(path.as_path()) {
+            self.open_repository_path(path, OpenOrigin::Recent, window, cx);
+        }
+    }
+
+    fn title_bar(&self, cx: &Context<Self>) -> TitleBar {
+        let root = self.repository_root();
+        let project = root.map(ProjectLabel::new);
+        let name = project.as_ref().map_or_else(|| "Arbor".into(), |project| project.name.clone());
+        let focus = self.focus.clone();
+        let current = root.map(Path::to_path_buf);
+        let workspace = cx.weak_entity();
+        let trigger = theme::toolbar_button("project-switcher", cx)
+            .dropdown_caret(true)
+            .accessibility_label(i18n::switch_project_from(&name))
+            .tooltip(
+                project
+                    .as_ref()
+                    .map_or_else(|| i18n::switch_project().into(), |project| project.path.clone()),
+            )
+            .disabled(self.repository_busy(cx))
+            .children(project.as_ref().map(|project| project.badge(cx)))
+            .child(div().max_w_40().truncate().font_semibold().child(name))
+            .dropdown_menu(move |menu, window, cx| {
+                let width = window.rem_size() * 20.;
+                let mut menu = menu
+                    .accessibility_label(i18n::switch_project())
+                    .action_context(focus.clone())
+                    .min_w(width)
+                    .max_w(width)
+                    .scrollable(true)
+                    .menu_with_icon(
+                        i18n::open_repository_menu(),
+                        IconName::FolderOpen,
+                        Box::new(OpenRepository::new()),
+                    );
+                if let Some(root) = current.as_ref().filter(|path| path.canonicalize().is_ok()) {
+                    menu = menu
+                        .separator()
+                        .label(i18n::current_project())
+                        .item(ProjectLabel::new(root).menu_item(ProjectStatus::Current));
+                }
+                let mut recent = settings::recent_repositories(cx)
+                    .iter()
+                    .filter(|path| Some(*path) != current.as_ref() && path.canonicalize().is_ok())
+                    .peekable();
+                if recent.peek().is_some() {
+                    menu = menu.separator().label(i18n::recent_projects());
+                    for path in recent {
+                        let item = ProjectLabel::new(path).menu_item(ProjectStatus::Recent);
+                        let path = path.clone();
+                        let workspace = workspace.clone();
+                        menu = menu.item(item.on_click(move |_, window, cx| {
+                            let _ = workspace.update(cx, |workspace, cx| {
+                                workspace.switch_project(path.clone(), window, cx);
+                            });
+                        }));
+                    }
+                }
+                menu
+            });
+        TitleBar::new()
+            .child(h_flex().min_w_0().gap_2().child(trigger).children(
+                self.repository_identity().map(|(_, branch)| {
+                    let branch = SharedString::from(branch_label(branch));
+                    h_flex()
+                        .id("current-branch")
+                        .min_w_0()
+                        .gap_1()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .tooltip({
+                            let branch = branch.clone();
+                            move |window, cx| Tooltip::new(branch.clone()).build(window, cx)
+                        })
+                        .child(Icon::new(IconName::GitBranch).small().flex_shrink_0())
+                        .child(div().min_w_0().max_w_40().truncate().child(branch))
+                }),
+            ))
+            .child(self.repository_actions(cx))
+    }
+
+    fn repository_actions(&self, cx: &Context<Self>) -> Div {
         let busy = self.repository_busy(cx);
         let sidebar_label = if self.show_sidebar {
             i18n::hide_changes_sidebar()
@@ -1094,37 +1184,11 @@ impl WorkspaceView {
         };
         let history_label =
             if self.show_history { i18n::hide_history_panel() } else { i18n::show_history_panel() };
-        let mut bar = h_flex().flex_shrink_0().min_w_0().gap_1p5().px_1().pt_1p5().pb_1().child(
-            Button::new("open-repository")
-                .small()
-                .label(i18n::open_repository_menu())
-                .disabled(busy)
-                .on_click(cx.listener(|this, _, window, cx| this.choose_repository(window, cx))),
-        );
-        if let Some((root, branch)) = self.repository_identity() {
-            let path = SharedString::from(root.display().to_string());
-            let name = root.file_name().map_or_else(
-                || path.clone(),
-                |name| SharedString::from(name.to_string_lossy().as_ref()),
-            );
-            bar = bar.child(
-                h_flex()
-                    .id("repository-name")
-                    .min_w_0()
-                    .gap_2()
-                    .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
-                    .child(div().min_w_0().truncate().font_semibold().text_sm().child(name))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(branch_label(branch)),
-                    ),
-            );
-        }
-        bar.child(div().flex_1())
+        h_flex()
+            .flex_shrink_0()
+            .gap_1p5()
+            .ml_2()
+            .pr_1()
             .children(self.show_repository_progress().then(Spinner::new))
             .child(
                 theme::toolbar_button("refresh-changes", cx)
@@ -1149,6 +1213,84 @@ impl WorkspaceView {
                     .label(i18n::menu_settings())
                     .on_click(|_, window, cx| settings::open(window, cx)),
             )
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ProjectStatus {
+    Current,
+    Recent,
+}
+
+struct ProjectLabel {
+    name: SharedString,
+    path: SharedString,
+}
+
+impl ProjectLabel {
+    fn new(root: impl AsRef<Path>) -> Self {
+        let root = root.as_ref();
+        let path = SharedString::from(root.display().to_string());
+        let name = root.file_name().map_or_else(
+            || path.clone(),
+            |name| SharedString::from(name.to_string_lossy().into_owned()),
+        );
+        Self { name, path }
+    }
+
+    fn badge(&self, cx: &App) -> Div {
+        let initial = self.name.chars().take(1).flat_map(char::to_uppercase).collect::<String>();
+        h_flex()
+            .size_5()
+            .flex_shrink_0()
+            .justify_center()
+            .rounded(cx.theme().radius * 0.5)
+            .bg(cx.theme().accent)
+            .text_color(cx.theme().accent_foreground)
+            .text_xs()
+            .font_semibold()
+            .child(initial)
+    }
+
+    fn menu_item(self, status: ProjectStatus) -> PopupMenuItem {
+        let abbreviated = std::env::home_dir()
+            .and_then(|home| Path::new(self.path.as_str()).strip_prefix(home).ok())
+            .map_or_else(
+                || self.path.clone(),
+                |relative| Path::new("~").join(relative).display().to_string().into(),
+            );
+        let label = format!("{} — {}", self.name, self.path);
+        let current = matches!(status, ProjectStatus::Current);
+        let label = if current { format!("{}: {label}", i18n::current_project()) } else { label };
+        let id = SharedString::from(format!("project:{}", self.path));
+        PopupMenuItem::element(move |_, cx| {
+            h_flex()
+                .id(id.clone())
+                .flex_1()
+                .min_w_0()
+                .gap_2()
+                .py_1()
+                .tooltip({
+                    let path = self.path.clone();
+                    move |window, cx| Tooltip::new(path.clone()).build(window, cx)
+                })
+                .child(self.badge(cx))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().truncate().child(self.name.clone()))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(abbreviated.clone()),
+                        ),
+                )
+                .children(current.then(|| Icon::new(IconName::Check).small().flex_shrink_0()))
+        })
+        .accessibility_label(label)
     }
 }
 
@@ -1211,7 +1353,7 @@ impl Render for WorkspaceView {
                 this.toggle_history(window, cx);
             }))
             .on_action(|_: &OpenSettings, window, cx| settings::open(window, cx))
-            .child(self.toolbar(cx))
+            .child(self.title_bar(cx))
             .children(
                 self.repository_error
                     .clone()
@@ -1224,7 +1366,7 @@ impl Render for WorkspaceView {
                         div()
                             .flex_shrink_0()
                             .mx_1()
-                            .mb_1()
+                            .mt_1()
                             .px_3()
                             .py_1p5()
                             .rounded(cx.theme().radius_lg)
@@ -1237,7 +1379,7 @@ impl Render for WorkspaceView {
                     }),
             )
             .child(
-                div().flex_1().min_h_0().px_1().pb_1().child(
+                div().flex_1().min_h_0().p_1().child(
                     h_resizable("commit-and-editor")
                         .with_handle_appearance(theme::panel_resize_handle())
                         .child(

@@ -1,8 +1,7 @@
 use std::path::PathBuf;
 
-use gpui_kit::{
-    App, AppContext as _, TaskExt as _, TitlebarOptions, WindowBounds, WindowOptions, px, size,
-};
+use gpui_kit::component::TitleBar;
+use gpui_kit::{App, AppContext as _, TaskExt as _, WindowBounds, WindowOptions, px, size};
 
 use crate::workspace::WorkspaceView;
 
@@ -24,7 +23,6 @@ fn options(cx: &App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, size(px(1120.), px(720.)), cx)),
         window_min_size: Some(size(px(760.), px(420.))),
-        titlebar: Some(TitlebarOptions { title: Some("Arbor".into()), ..Default::default() }),
-        ..Default::default()
+        ..TitleBar::window_options()
     }
 }

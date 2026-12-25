@@ -1,13 +1,14 @@
 mod dialog;
 mod store;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use async_channel::Sender;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::{App, Global, SharedString, WindowAppearance, px};
 
 pub use self::dialog::open;
-use self::store::{Preferences, Store};
+use self::store::{Preferences, RepositoryHistory, Store};
 use crate::desktop_commands;
 
 gpui_kit::actions!(arbor, [OpenSettings]);
@@ -21,6 +22,8 @@ impl OpenSettings {
 struct Settings {
     store: Store,
     preferences: Preferences,
+    repository_history: RepositoryHistory,
+    history_writer: Sender<RepositoryHistory>,
     preview: Option<Preferences>,
     load_error: Option<String>,
     default_interface: SharedString,
@@ -30,19 +33,27 @@ struct Settings {
 impl Global for Settings {}
 
 impl Settings {
-    fn load(theme: &Theme) -> Self {
+    fn load(cx: &App) -> Self {
         let store = Store::new();
         let (preferences, load_error) = match store.load() {
             Ok(preferences) => (preferences, None),
             Err(error) => (Preferences::default(), Some(error.to_string())),
         };
+        let repository_history =
+            store.load_repository_history(preferences.last_repository()).unwrap_or_else(|error| {
+                eprintln!("arbor: could not load recent repositories: {error}");
+                RepositoryHistory::from_last_repository(preferences.last_repository())
+            });
+        let history_writer = store.repository_history_writer(cx);
         Self {
             store,
             preferences,
+            repository_history,
+            history_writer,
             preview: None,
             load_error,
-            default_interface: theme.font_family.clone(),
-            default_diff: theme.mono_font_family.clone(),
+            default_interface: cx.theme().font_family.clone(),
+            default_diff: cx.theme().mono_font_family.clone(),
         }
     }
 
@@ -85,7 +96,7 @@ impl Settings {
 }
 
 pub fn init(cx: &mut App) {
-    let settings = Settings::load(cx.theme());
+    let settings = Settings::load(cx);
     cx.set_global(settings);
     apply(cx);
 }
@@ -147,23 +158,18 @@ pub fn wrap_diff_lines(cx: &App) -> bool {
         .is_some_and(|settings| settings.active_preferences().wrap_diff_lines())
 }
 
-pub fn last_repository(cx: &App) -> Option<PathBuf> {
-    cx.try_global::<Settings>()
-        .and_then(|settings| settings.preferences.last_repository().map(|path| path.to_path_buf()))
+pub fn recent_repositories(cx: &App) -> &[PathBuf] {
+    cx.try_global::<Settings>().map_or(&[], |settings| settings.repository_history.paths())
 }
 
-pub fn remember_repository(path: impl Into<PathBuf>, cx: &mut App) {
-    if !cx.has_global::<Settings>() {
-        return;
+pub fn last_repository(cx: &App) -> Option<PathBuf> {
+    recent_repositories(cx).first().cloned()
+}
+
+pub fn remember_repository(path: impl AsRef<Path>, cx: &mut App) {
+    let path = path.as_ref();
+    let settings = cx.global_mut::<Settings>();
+    if settings.repository_history.remember(path) {
+        let _ = settings.history_writer.force_send(settings.repository_history.clone());
     }
-    let path = path.into();
-    let preferences = {
-        let settings = cx.global_mut::<Settings>();
-        if settings.preferences.last_repository().is_some_and(|current| current == path.as_path()) {
-            return;
-        }
-        settings.preferences.set_last_repository(Some(path));
-        settings.preferences.clone()
-    };
-    cx.global::<Settings>().store.save_in_background(preferences, cx).detach();
 }

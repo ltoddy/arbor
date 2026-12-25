@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 600" role="img" aria-labelledby="title description">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 56 960 544" role="img" aria-labelledby="title description">
   <title id="title">Arbor 主窗口布局示意图</title>
-  <desc id="description">窗口顶部是标题栏、仓库工具栏和错误提示条。左侧是变更侧栏：标题行（右侧为总增删行数）、已暂存/未暂存文件列表（行尾为状态标记）和提交面板。
+  <desc id="description">窗口标题栏左侧是项目切换器和当前分支，右侧是仓库工具栏；下方是错误提示条。左侧是变更侧栏：标题行（右侧为总增删行数）、已暂存/未暂存文件列表（行尾为状态标记）和提交面板。
     右侧上方是 Diff 面板（工具栏、版本对照行、正文、底部状态栏），下方是历史面板；历史日志页从左到右是引用栏、提交列表区和提交详情栏（提交文件列表标题行右侧为总增删行数）。虚线标出可调整大小的分隔线。</desc>
   <style>
     text { font-family: system-ui, -apple-system, "PingFang SC", "Noto Sans CJK SC", sans-serif; fill: #15243a; }
@@ -16,12 +16,11 @@
     .split { stroke: #546983; stroke-width: 2; stroke-dasharray: 5 4; }
   </style>
 
-  <rect width="960" height="600" rx="14" fill="#f6f8fc"/>
-  <rect x="20" y="20" width="920" height="550" rx="8" fill="#fff"/>
+  <rect y="56" width="960" height="544" rx="14" fill="#f6f8fc"/>
+  <rect x="20" y="76" width="920" height="494" rx="8" fill="#fff"/>
 
-  <!-- 标题栏 / 工具栏 / 错误条 -->
-  <path d="M28 20h904a8 8 0 0 1 8 8v26H20V28a8 8 0 0 1 8-8z" fill="#e9eef5"/>
-  <rect x="20" y="54" width="920" height="56" fill="#f6f8fc"/>
+  <!-- 标题栏 / 错误条 -->
+  <path d="M28 76h904a8 8 0 0 1 8 8v26H20V84a8 8 0 0 1 8-8z" fill="#e9eef5"/>
   <rect x="20" y="110" width="920" height="28" fill="#fff4e6"/>
 
   <!-- 变更侧栏底色 -->
@@ -35,19 +34,14 @@
 
   <!-- 分隔线 -->
   <path class="rule" fill="none"
-        d="M20 54h920M20 110h920M20 138h920M20 166h228M256 216h684M256 326h684M256 398h684"/>
+        d="M20 110h920M20 138h920M20 166h228M256 216h684M256 326h684M256 398h684"/>
   <path class="split" d="M252 138v432M20 452h228M256 362h684"/>
   <path class="split" fill="none" d="M441 406v158M716 406v158M716 498h224"/>
-  <rect x="20" y="20" width="920" height="550" rx="8" fill="none" stroke="#8799af"/>
+  <rect x="20" y="76" width="920" height="494" rx="8" fill="none" stroke="#8799af"/>
 
   <!-- 标题栏 -->
-  <text class="label" x="36" y="43">窗口标题栏</text>
-  <text class="label" x="480" y="43" text-anchor="middle">Arbor · 60 FPS</text>
-
-  <!-- 仓库工具栏 -->
-  <text class="label" x="36" y="78">仓库工具栏</text>
-  <text class="detail" x="36" y="100">打开仓库… · 仓库名 · 当前分支</text>
-  <text class="detail" x="924" y="100" text-anchor="end">刷新 · 侧栏开关 · 历史开关 · 设置…</text>
+  <text class="detail" x="112" y="98">项目切换器 ▾ · 当前分支</text>
+  <text class="detail" x="924" y="98" text-anchor="end">仓库工具栏：刷新 · 侧栏开关 · 历史开关 · 设置…</text>
   <text class="detail" x="36" y="129">仓库错误提示条（按需显示）</text>
 
   <!-- 变更侧栏 -->

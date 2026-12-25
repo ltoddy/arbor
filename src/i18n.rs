@@ -93,6 +93,11 @@ messages! {
     #[cfg(target_os = "macos")]
     menu_file: ("文件", "File"),
     open_repository_menu: ("打开仓库…", "Open Repository…"),
+    switch_project: ("切换项目", "Switch project"),
+    switch_project_from(name): ("切换项目：{name}", "Switch project: {name}"),
+    current_project: ("当前项目", "Current project"),
+    recent_projects: ("最近项目", "Recent projects"),
+    couldnt_open_recent_project(error): ("无法打开最近项目。{error}", "Couldn’t open the recent project. {error}"),
     refresh_changes_menu: ("刷新更改", "Refresh Changes"),
     #[cfg(target_os = "macos")]
     menu_view: ("显示", "View"),

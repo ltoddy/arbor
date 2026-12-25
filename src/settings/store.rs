@@ -1,3 +1,4 @@
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::{env, fs, io};
 
@@ -119,9 +120,32 @@ impl Preferences {
     pub fn last_repository(&self) -> Option<&Path> {
         self.last_repository.as_deref()
     }
+}
 
-    pub fn set_last_repository(&mut self, last_repository: Option<PathBuf>) {
-        self.last_repository = last_repository;
+const REPOSITORY_HISTORY_LIMIT: usize = 20;
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(transparent)]
+pub struct RepositoryHistory(Vec<PathBuf>);
+
+impl RepositoryHistory {
+    pub fn from_last_repository(path: Option<&Path>) -> Self {
+        Self(path.into_iter().map(Path::to_path_buf).collect())
+    }
+
+    pub fn paths(&self) -> &[PathBuf] {
+        &self.0
+    }
+
+    pub fn remember(&mut self, path: impl AsRef<Path>) -> bool {
+        let path = path.as_ref();
+        if self.0.first().is_some_and(|first| first == path) {
+            return false;
+        }
+        self.0.retain(|previous| previous != path);
+        self.0.truncate(REPOSITORY_HISTORY_LIMIT - 1);
+        self.0.insert(0, path.to_owned());
+        true
     }
 }
 
@@ -153,6 +177,63 @@ impl Store {
             preferences.diff_font_size = DEFAULT_DIFF_SIZE;
         }
         Ok(preferences)
+    }
+
+    pub fn load_repository_history(
+        &self,
+        last_repository: Option<&Path>,
+    ) -> Result<RepositoryHistory, StoreError> {
+        let fallback = || RepositoryHistory::from_last_repository(last_repository);
+        let Some(path) = self.repository_history_path() else { return Ok(fallback()) };
+        match fs::read(&path) {
+            Ok(bytes) => {
+                serde_json::from_slice(&bytes).map_err(|source| StoreError::invalid(path, source))
+            },
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(fallback()),
+            Err(error) => Err(StoreError::io(path, error)),
+        }
+    }
+
+    pub fn repository_history_writer(&self, cx: &App) -> async_channel::Sender<RepositoryHistory> {
+        let store = self.clone();
+        let (send, receive) = async_channel::bounded::<RepositoryHistory>(1);
+        let writer = cx.background_spawn(async move {
+            while let Ok(history) = receive.recv().await {
+                if let Err(error) = store.save_repository_history(&history) {
+                    eprintln!("arbor: could not save recent repositories: {error}");
+                }
+            }
+        });
+        let close = send.clone();
+        let mut writer = Some(writer);
+        cx.on_app_quit(move |_| {
+            close.close();
+            let writer = writer.take();
+            async move {
+                if let Some(writer) = writer {
+                    writer.await;
+                }
+            }
+        })
+        .detach();
+        send
+    }
+
+    fn repository_history_path(&self) -> Option<PathBuf> {
+        self.path.as_ref().map(|path| path.with_file_name("recent-repositories.json"))
+    }
+
+    fn save_repository_history(&self, history: &RepositoryHistory) -> Result<(), StoreError> {
+        let path = self.repository_history_path().ok_or_else(StoreError::unavailable)?;
+        let directory = path.parent().ok_or_else(StoreError::unavailable)?;
+        let bytes = serde_json::to_vec_pretty(history)
+            .map_err(|source| StoreError::invalid(&path, source))?;
+        fs::create_dir_all(directory).map_err(|error| StoreError::io(&path, error))?;
+        let mut file = tempfile::NamedTempFile::new_in(directory)
+            .map_err(|error| StoreError::io(&path, error))?;
+        file.write_all(&bytes).map_err(|error| StoreError::io(&path, error))?;
+        file.persist(&path).map_err(|error| StoreError::io(path, error.error))?;
+        Ok(())
     }
 
     pub fn save_in_background(
