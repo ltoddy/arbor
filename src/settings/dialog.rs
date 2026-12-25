@@ -20,7 +20,7 @@ use crate::settings::Settings;
 use crate::settings::store::{
     Appearance, DEFAULT_DIFF_SIZE, DEFAULT_INTERFACE_SIZE, DIFF_SIZES, INTERFACE_SIZES, Preferences,
 };
-use crate::workspace::RefreshChanges;
+use crate::workspace::RefreshWorkspaceLocale;
 use crate::{desktop_commands, theme};
 
 pub fn open(window: &mut Window, cx: &mut App) {
@@ -155,7 +155,7 @@ impl SettingsView {
                             window.close_dialog_by_id(id, cx);
                         }
                         if language_changed {
-                            cx.dispatch_action(&RefreshChanges::new());
+                            window.dispatch_action(Box::new(RefreshWorkspaceLocale), cx);
                         }
                     },
                     Err(error) => {

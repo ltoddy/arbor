@@ -152,10 +152,11 @@ pub fn last_repository(cx: &App) -> Option<PathBuf> {
         .and_then(|settings| settings.preferences.last_repository().map(|path| path.to_path_buf()))
 }
 
-pub fn remember_repository(path: PathBuf, cx: &mut App) {
+pub fn remember_repository(path: impl Into<PathBuf>, cx: &mut App) {
     if !cx.has_global::<Settings>() {
         return;
     }
+    let path = path.into();
     let preferences = {
         let settings = cx.global_mut::<Settings>();
         if settings.preferences.last_repository().is_some_and(|current| current == path.as_path()) {

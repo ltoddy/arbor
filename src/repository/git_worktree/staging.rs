@@ -1,4 +1,5 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::{fs, io, iter};
 
@@ -39,9 +40,10 @@ impl GitWorktree {
             return Ok(());
         }
         let selected = paths.iter().map(|path| path.as_os_str().as_encoded_bytes()).collect();
-        let gitlinks = self.check_index_paths(paths.iter().copied(), &selected)?;
+        let gitlinks = self.check_index_paths(&paths, &selected)?;
         match group {
             ChangeGroup::Staged => {
+                let mut names_by_parent = BTreeMap::new();
                 for path in &paths {
                     let full_path = self.root.join(path);
                     match fs::symlink_metadata(&full_path) {
@@ -54,7 +56,19 @@ impl GitWorktree {
                                 path.display()
                             )));
                         },
-                        Ok(_) => self.check_path_spelling(path)?,
+                        Ok(_) => {
+                            for entry in path.ancestors() {
+                                let (Some(parent), Some(name)) =
+                                    (entry.parent(), entry.file_name())
+                                else {
+                                    break;
+                                };
+                                names_by_parent
+                                    .entry(parent)
+                                    .or_insert_with(BTreeSet::new)
+                                    .insert(name);
+                            }
+                        },
                         Err(error)
                             if matches!(
                                 error.kind(),
@@ -68,6 +82,9 @@ impl GitWorktree {
                             ));
                         },
                     }
+                }
+                for (parent, names) in names_by_parent {
+                    self.check_path_spellings(parent, names)?;
                 }
                 self.checked(
                     "stage selected files",
@@ -107,34 +124,50 @@ impl GitWorktree {
         Ok(())
     }
 
-    fn check_path_spelling(&self, path: impl AsRef<Path>) -> Result<(), CommandError> {
-        let path = path.as_ref();
-        for entry in path.ancestors() {
-            let Some(name) = entry.file_name() else {
-                break;
-            };
-            if !self.has_exact_path_name(entry, name, "inspect selected path")? {
-                return Err(CommandError::invalid(format!(
-                    "'{}' no longer matches the worktree path spelling; refresh the changes",
-                    path.display()
-                )));
+    fn check_path_spellings(
+        &self,
+        parent: impl AsRef<Path>,
+        mut names: BTreeSet<&OsStr>,
+    ) -> Result<(), CommandError> {
+        let parent = parent.as_ref();
+        let full_parent = self.root.join(parent);
+        let read_error = |source| CommandError::io("inspect selected path", &full_parent, source);
+        for entry in fs::read_dir(&full_parent).map_err(read_error)? {
+            names.remove(entry.map_err(read_error)?.file_name().as_os_str());
+            if names.is_empty() {
+                return Ok(());
             }
         }
-        Ok(())
+        let missing =
+            names.first().ok_or_else(|| CommandError::invalid("missing path spelling"))?;
+        Err(CommandError::invalid(format!(
+            "'{}' no longer matches the worktree path spelling; refresh the changes",
+            parent.join(missing).display()
+        )))
     }
 
     fn check_index_paths<'path>(
         &self,
-        paths: impl IntoIterator<Item = &'path Path>,
+        paths: &BTreeSet<&'path Path>,
         selected: &BTreeSet<&'path [u8]>,
     ) -> Result<BTreeSet<&'path [u8]>, CommandError> {
         let parents: BTreeSet<_> = paths
-            .into_iter()
+            .iter()
             .flat_map(|path| path.ancestors().skip(1))
-            .map(|path| path.as_os_str().as_encoded_bytes())
+            .filter(|path| !path.as_os_str().is_empty())
             .collect();
-        let index =
-            self.checked("read the index", self.command().args(["ls-files", "--stage", "-z"]))?;
+        let mut command = self.command();
+        command.args(["ls-files", "--stage", "-z", "--"]);
+        command.args(paths.iter().map(literal_pathspec));
+        command.args(
+            parents
+                .iter()
+                .filter(|path| !selected.contains(path.as_os_str().as_encoded_bytes()))
+                .map(ancestor_pathspec),
+        );
+        let index = self.checked("read the selected index paths", &mut command)?;
+        let parents: BTreeSet<_> =
+            parents.iter().map(|path| path.as_os_str().as_encoded_bytes()).collect();
         let mut gitlinks = BTreeSet::new();
         for record in nul_records(&index) {
             let mut fields = record.splitn(2, |&b| b == b'\t');
@@ -162,4 +195,28 @@ impl GitWorktree {
         }
         Ok(gitlinks)
     }
+}
+
+fn literal_pathspec(path: impl AsRef<Path>) -> OsString {
+    let path = path.as_ref();
+    let mut spec = OsString::from(":(top,literal)");
+    spec.push(path);
+    spec
+}
+
+fn ancestor_pathspec(path: impl AsRef<Path>) -> OsString {
+    let path = path.as_ref();
+    let Some(text) = path.to_str() else { return literal_pathspec(path) };
+    let Some(last) = text.chars().next_back().filter(char::is_ascii) else {
+        return literal_pathspec(path);
+    };
+    let mut spec = String::from(":(top,glob)");
+    for ch in text[..text.len() - last.len_utf8()].chars() {
+        if matches!(ch, '\\' | '*' | '?' | '[' | ']') {
+            spec.push('\\');
+        }
+        spec.push(ch);
+    }
+    spec.push('?');
+    spec.into()
 }

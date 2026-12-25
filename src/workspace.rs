@@ -5,7 +5,6 @@ use git2::{Delta, Oid};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::diff::{DiffMode, DiffSide};
 use gpui_kit::component::list::{List, ListEvent, ListState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
@@ -20,9 +19,13 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
 };
 
-pub use self::actions::{OpenRepository, RefreshChanges, ToggleChangesSidebar, ToggleHistoryPanel};
+pub use self::actions::{
+    OpenRepository, RefreshChanges, RefreshWorkspaceLocale, ToggleChangesSidebar,
+    ToggleHistoryPanel,
+};
+use self::commit_diff_cache::CommitDiffCache;
 use self::commit_panel::{CommitPanel, CommitPanelEvent};
-use self::diff::{DiffChangeApplied, DiffTarget, DiffView};
+use self::diff::{DiffChangeApplied, DiffPresentation, DiffTarget, DiffView, PreparedDiff};
 use self::diff_panel::PatchStatus;
 use self::file_list::{FileList, file_list_header, file_list_note};
 use self::history::{HistoryEvent, HistoryView};
@@ -30,12 +33,14 @@ use self::labels::branch_label;
 use crate::i18n;
 use crate::repository::{
     BranchKind, ChangeGroup, CommandError, CommitFile, DiffAction, FileChange, FileDiff,
-    GitWorktree, RepositoryError, RepositorySnapshot, RepositoryWatch, WatchChanges, Worktree,
+    GitWorktree, ImageDiff, LineStats, RepositoryError, RepositorySnapshot, RepositoryWatch,
+    WatchChanges, Worktree,
 };
 use crate::settings::{self, OpenSettings};
 use crate::theme::{self, PANEL_HALF_GAP};
 
 mod actions;
+mod commit_diff_cache;
 mod commit_panel;
 mod diff;
 mod diff_panel;
@@ -43,7 +48,21 @@ mod file_list;
 mod history;
 mod labels;
 
-type PatchReadResult = Result<FileDiff, RepositoryError>;
+type PatchReadResult = Result<PreparedFileDiff, RepositoryError>;
+
+enum PreparedFileDiff {
+    Text(PreparedDiff),
+    Images(ImageDiff),
+}
+
+impl From<FileDiff> for PreparedFileDiff {
+    fn from(diff: FileDiff) -> Self {
+        match diff {
+            FileDiff::Text(bundle) => Self::Text(DiffView::prepare(bundle)),
+            FileDiff::Images(images) => Self::Images(images),
+        }
+    }
+}
 
 pub struct WorkspaceView {
     repository: Option<Rc<RepositorySnapshot>>,
@@ -69,13 +88,29 @@ pub struct WorkspaceView {
     _appearance_subscription: Subscription,
     picker_task: Option<Task<()>>,
     repository_read: Option<Task<()>>,
+    refresh_delay: Option<Task<()>>,
+    pending_refresh: Option<WatchChanges>,
+    stats_generation: u64,
+    stats_lifetime: Option<async_channel::Receiver<()>>,
+    line_totals: Option<LineStats>,
+    commit_diffs: CommitDiffCache,
+    commit_diff_generation: u64,
     watch_task: Option<Task<()>>,
     patch_task: Option<Task<()>>,
     patch_revision: u64,
     file_task: Option<Task<()>>,
-    repository_error: Option<String>,
+    repository_error: Option<SharedString>,
+    watch_error: Option<String>,
+    snapshot_invalid: bool,
     patch_status: PatchStatus,
     advance_after_index: Option<FileChange>,
+}
+
+#[derive(Clone, Copy)]
+enum OpenOrigin {
+    Explicit,
+    Restore,
+    Refresh,
 }
 
 struct OpeningRepository {
@@ -92,7 +127,6 @@ impl OpeningRepository {
 #[derive(Clone, Copy)]
 enum FileCommand {
     SetIncluded(ChangeGroup),
-    Discard,
 }
 
 impl FileCommand {
@@ -100,15 +134,10 @@ impl FileCommand {
         Self::SetIncluded(group)
     }
 
-    fn discard() -> Self {
-        Self::Discard
-    }
-
-    fn execute(self, root: PathBuf, file: FileChange) -> Result<(), CommandError> {
+    fn execute(self, root: impl Into<PathBuf>, file: FileChange) -> Result<(), CommandError> {
         let git = GitWorktree::open(root)?;
         match self {
             Self::SetIncluded(group) => git.set_included(std::iter::once(&file), group),
-            Self::Discard => git.discard_unstaged(&file),
         }
     }
 }
@@ -125,7 +154,8 @@ impl WorkspaceView {
                 if let Some(repository) = &this.repository
                     && repository.root() == event.root()
                 {
-                    if event.action() == DiffAction::Stage
+                    if event.is_success()
+                        && event.action() == DiffAction::Stage
                         && event.group() == ChangeGroup::Unstaged
                         && this.historical_diff.is_none()
                         && let Some(file) = &this.selected
@@ -134,11 +164,18 @@ impl WorkspaceView {
                     {
                         this.advance_after_index = Some(file.clone());
                     }
-                    this.refresh(window, cx);
+                    this.refresh_worktree(window, cx);
                 }
             },
         );
-        let diff_observe = cx.observe(&diff_view, |_, _, cx| cx.notify());
+        let diff_observe = cx.observe_in(&diff_view, window, |this, _, window, cx| {
+            let blocked = this.workspace_busy()
+                || this.worktree_refresh_pending()
+                || this.diff_view.read(cx).write_in_flight();
+            this.commit_panel.update(cx, |panel, cx| panel.set_blocked(blocked, cx));
+            this.schedule_refresh(window, cx);
+            cx.notify();
+        });
         let history = cx.new(|cx| HistoryView::new(window, cx));
         let history_subscription =
             cx.subscribe_in(&history, window, |this, _, event, window, cx| match event {
@@ -154,9 +191,10 @@ impl WorkspaceView {
         let commit_subscription =
             cx.subscribe_in(&commit_panel, window, |this, _, event, window, cx| {
                 if matches!(event, CommitPanelEvent::Finished) {
-                    this.refresh(window, cx);
+                    this.queue_refresh(WatchChanges::commit(), window, cx);
                 }
-                cx.notify();
+                this.notify_workspace_changed(cx);
+                this.schedule_refresh(window, cx);
             });
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -204,11 +242,20 @@ impl WorkspaceView {
             }),
             picker_task: None,
             repository_read: None,
+            refresh_delay: None,
+            pending_refresh: None,
+            stats_generation: 0,
+            stats_lifetime: None,
+            line_totals: None,
+            commit_diffs: CommitDiffCache::default(),
+            commit_diff_generation: 0,
             watch_task: None,
             patch_task: None,
             patch_revision: 0,
             file_task: None,
             repository_error: None,
+            watch_error: None,
+            snapshot_invalid: false,
             patch_status: PatchStatus::default(),
             advance_after_index: None,
         };
@@ -219,11 +266,18 @@ impl WorkspaceView {
     }
 
     pub fn repository_busy(&self, cx: &App) -> bool {
-        self.workspace_busy() || self.commit_panel.read(cx).is_busy()
+        self.workspace_busy()
+            || self.commit_panel.read(cx).is_write_busy()
+            || self.diff_view.read(cx).write_in_flight()
     }
 
     pub fn file_commands_busy(&self, cx: &App) -> bool {
-        self.repository_busy(cx) || self.diff_view.read(cx).writes_busy()
+        self.repository_busy(cx) || self.worktree_refresh_pending()
+    }
+
+    fn worktree_refresh_pending(&self) -> bool {
+        self.snapshot_invalid
+            || self.pending_refresh.as_ref().is_some_and(WatchChanges::affects_worktree)
     }
 
     fn workspace_busy(&self) -> bool {
@@ -243,8 +297,18 @@ impl WorkspaceView {
     }
 
     fn notify_workspace_changed(&self, cx: &mut Context<Self>) {
-        self.commit_panel.update(cx, |panel, cx| panel.set_blocked(self.workspace_busy(), cx));
-        self.diff_view.update(cx, |view, cx| view.set_writes_blocked(self.file_task.is_some(), cx));
+        let blocked = self.workspace_busy() || self.worktree_refresh_pending();
+        let diff_writes = self.diff_view.read(cx).write_in_flight();
+        let commit_writes = self.commit_panel.read(cx).is_write_busy();
+        self.commit_panel.update(cx, |panel, cx| panel.set_blocked(blocked || diff_writes, cx));
+        self.diff_view.update(cx, |view, cx| {
+            view.set_writes_blocked(
+                blocked
+                    || commit_writes
+                    || (self.historical_diff.is_none() && self.patch_task.is_some()),
+                cx,
+            )
+        });
         cx.notify();
     }
 
@@ -280,31 +344,19 @@ impl WorkspaceView {
         let Some(repository) = &self.repository else { return };
         let root = repository.root().to_owned();
         let command = cx.background_spawn(async move { action.execute(root, file) });
-        if matches!(action, FileCommand::SetIncluded(_)) {
-            self.commit_panel.update(cx, |panel, cx| panel.show_error(None, cx));
-        }
+        self.commit_panel.update(cx, |panel, cx| panel.show_error(None, cx));
         self.file_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = command.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.file_task = None;
-                let discard_error = match (action, result) {
-                    (FileCommand::SetIncluded(_), Err(error)) => {
-                        this.advance_after_index = None;
-                        this.commit_panel
-                            .update(cx, |panel, cx| panel.show_error(Some(error.to_string()), cx));
-                        None
-                    },
-                    (_, result) => result.err(),
-                };
-                this.refresh(window, cx);
-                if let Some(error) = discard_error {
-                    window.push_notification(
-                        Notification::error(error.to_string())
-                            .title(i18n::discard_failed())
-                            .autohide(false),
-                        cx,
-                    );
+                if let Err(error) = result {
+                    this.advance_after_index = None;
+                    this.commit_panel.update(cx, |panel, cx| {
+                        panel.show_error(Some(error.to_string().into()), cx);
+                    });
                 }
+                this.notify_workspace_changed(cx);
+                this.refresh_worktree(window, cx);
             });
         }));
         self.notify_workspace_changed(cx);
@@ -331,10 +383,14 @@ impl WorkspaceView {
                         }
                     },
                     Ok(Ok(None)) => {},
-                    Ok(Err(error)) => this.repository_error = Some(error.to_string()),
-                    Err(_) => this.repository_error = Some(i18n::folder_picker_closed().to_owned()),
+                    Ok(Err(error)) => this.repository_error = Some(error.to_string().into()),
+                    Err(_) => {
+                        this.repository_error =
+                            Some(SharedString::new_static(i18n::folder_picker_closed()));
+                    },
                 }
                 this.notify_workspace_changed(cx);
+                this.schedule_refresh(window, cx);
             });
         }));
         self.notify_workspace_changed(cx);
@@ -353,11 +409,188 @@ impl WorkspaceView {
     }
 
     pub fn refresh(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if !self.repository_busy(cx)
-            && let Some(root) = self.repository_root()
+        if self.watch_task.is_none()
+            && !self.repository_busy(cx)
+            && let Some(root) = self.repository_root().map(Path::to_owned)
         {
-            self.load_repository(root.to_owned(), window, cx);
+            self.open_repository_path(root, OpenOrigin::Refresh, window, cx);
+            return;
         }
+        self.queue_refresh(WatchChanges::all(), window, cx);
+    }
+
+    fn refresh_worktree(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.queue_refresh(WatchChanges::worktree(), window, cx);
+    }
+
+    fn queue_refresh(
+        &mut self,
+        mut changes: WatchChanges,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.repository_root().is_none()
+            || (!changes.affects_worktree() && !changes.affects_history())
+        {
+            return;
+        }
+        if self.snapshot_invalid {
+            changes.merge(WatchChanges::all());
+        }
+        if changes.invalidates_historical_diff() {
+            self.invalidate_commit_diffs();
+        }
+        if changes.has_worktree_change() && self.stats_lifetime.take().is_some() {
+            self.stats_generation += 1;
+        }
+        self.pending_refresh.get_or_insert_with(WatchChanges::default).merge(changes);
+        self.notify_workspace_changed(cx);
+        self.schedule_refresh(window, cx);
+    }
+
+    fn schedule_refresh(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.refresh_delay.is_some()
+            || self.pending_refresh.is_none()
+            || self.repository_busy(cx)
+        {
+            return;
+        }
+        self.refresh_delay = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.refresh_delay = None;
+                if this.repository_busy(cx) {
+                    return;
+                }
+                let Some(changes) = this.pending_refresh.take() else { return };
+                let Some(root) = this.repository_root().map(Path::to_owned) else { return };
+                this.refresh_changed(root, changes, window, cx);
+            });
+        }));
+    }
+
+    fn refresh_changed(
+        &mut self,
+        root: impl Into<PathBuf>,
+        mut changes: WatchChanges,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let root = root.into();
+        if changes.needs_rebind() {
+            self.watch_task = None;
+            self.snapshot_invalid = true;
+            self.open_repository_path(root, OpenOrigin::Refresh, window, cx);
+            return;
+        }
+        if changes.affects_history() {
+            self.history.update(cx, |history, cx| history.load(&root, window, cx));
+        }
+        if changes.needs_head_check()
+            && let Some(snapshot) = &self.repository
+        {
+            let branch = snapshot.branch().clone();
+            let head = snapshot.head_id();
+            let check = cx.background_spawn(async move {
+                changes.resolve_head_check(&root, &branch, head);
+                (root, changes)
+            });
+            self.repository_read = Some(cx.spawn_in(window, async move |this, cx| {
+                let (root, changes) = check.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.repository_read = None;
+                    if changes.affects_worktree() {
+                        this.read_snapshot(root, changes, window, cx);
+                    } else {
+                        this.notify_workspace_changed(cx);
+                        this.schedule_refresh(window, cx);
+                    }
+                });
+            }));
+            self.notify_workspace_changed(cx);
+        } else if changes.affects_worktree() {
+            self.read_snapshot(root, changes, window, cx);
+        }
+    }
+
+    fn read_snapshot(
+        &mut self,
+        root: impl Into<PathBuf>,
+        changes: WatchChanges,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let root = root.into();
+        self.stats_generation += 1;
+        let generation = self.stats_generation;
+        self.line_totals = None;
+        let (send, snapshots) = async_channel::bounded(1);
+        let (cancelled, lifetime) = async_channel::bounded(1);
+        self.stats_lifetime = Some(lifetime);
+        let started = std::time::Instant::now();
+        let totals = cx.background_spawn(async move {
+            Worktree::open(&root)?.snapshot_with_line_totals_until(
+                |snapshot| {
+                    trace_git_phase("worktree-file-list", started);
+                    let _ = send.try_send(snapshot);
+                },
+                || cancelled.is_closed(),
+            )
+        });
+        self.repository_read =
+            Some(cx.spawn_in(window, async move |this, cx| match snapshots.recv().await {
+                Ok(snapshot) => {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.repository_read = None;
+                        this.repository_error = None;
+                        this.snapshot_invalid = false;
+                        this.install_repository(snapshot, &changes, window, cx);
+                        this.notify_workspace_changed(cx);
+                        this.schedule_refresh(window, cx);
+                        cx.spawn_in(window, async move |this, cx| {
+                            let totals = totals.await;
+                            if matches!(totals, Ok(Some(_))) {
+                                trace_git_phase("worktree-line-totals", started);
+                            }
+                            let _ = this.update_in(cx, |this, _, cx| {
+                                if this.stats_generation == generation {
+                                    this.stats_lifetime = None;
+                                    this.line_totals = totals.ok().flatten();
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .detach();
+                    });
+                },
+                Err(_) => {
+                    let result = totals.await;
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.repository_read = None;
+                        this.advance_after_index = None;
+                        this.snapshot_invalid = true;
+                        this.stats_lifetime = None;
+                        if let Some(pending) = &mut this.pending_refresh {
+                            pending.merge(WatchChanges::all());
+                        }
+                        if let Err(error) = result {
+                            this.repository_error = Some(error.to_string().into());
+                        }
+                        this.notify_workspace_changed(cx);
+                        this.schedule_refresh(window, cx);
+                    });
+                },
+            }));
+        self.notify_workspace_changed(cx);
+    }
+
+    pub fn restore_repository(
+        &mut self,
+        path: impl Into<PathBuf>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_repository_path(path, OpenOrigin::Restore, window, cx);
     }
 
     fn load_repository(
@@ -366,53 +599,67 @@ impl WorkspaceView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        self.repository_error = None;
+        self.open_repository_path(path, OpenOrigin::Explicit, window, cx);
+    }
+
+    fn open_repository_path(
+        &mut self,
+        path: impl Into<PathBuf>,
+        origin: OpenOrigin,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let path = path.into();
-        let watching = self.watch_task.as_ref().and(self.repository_root()).map(Path::to_owned);
-        let discover = cx.background_spawn(async move {
-            let worktree = Worktree::discover(&path)?;
-            let opening = OpeningRepository::new(&worktree)?;
-            Ok::<_, RepositoryError>((worktree, opening))
-        });
+        self.repository_error = None;
         let executor = cx.background_executor().clone();
-        let task = cx.spawn_in(window, async move |this, cx| {
-            let result = match discover.await {
-                Ok((worktree, opening)) => {
-                    if this
-                        .update_in(cx, |this, window, cx| {
-                            this.begin_open_repository(opening, window, cx);
-                        })
-                        .is_err()
-                    {
-                        return;
-                    }
-                    cx.background_spawn(async move {
-                        let watch = if watching.as_deref() != Some(worktree.root()) {
-                            worktree.watch(executor).ok()
-                        } else {
-                            None
-                        };
-                        worktree.into_snapshot().map(|repository| (repository, watch))
-                    })
-                    .await
-                },
-                Err(error) => Err(error),
+        let discover = cx.background_spawn(async move {
+            let worktree = if matches!(origin, OpenOrigin::Refresh) {
+                Worktree::open(&path)?
+            } else {
+                Worktree::discover(&path)?
             };
+            let opening = OpeningRepository::new(&worktree)?;
+            let watch = worktree.watch(executor);
+            Ok::<_, RepositoryError>((opening, watch))
+        });
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let result = discover.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.repository_read = None;
                 match result {
-                    Ok((repository, watch)) => {
-                        if let Some(watch) = watch {
-                            this.watch_task = Some(Self::watch_repository(watch, window, cx));
+                    Ok((opening, watch)) => {
+                        let root = opening.root.clone();
+                        this.invalidate_commit_diffs();
+                        this.begin_open_repository(opening, window, cx);
+                        this.refresh_delay = None;
+                        this.pending_refresh = None;
+                        match watch {
+                            Ok(watch) => {
+                                this.watch_error = None;
+                                this.watch_task = Some(Self::watch_repository(watch, window, cx));
+                            },
+                            Err(error) if this.watch_task.is_none() => {
+                                this.watch_error = Some(error.to_string())
+                            },
+                            Err(_) => {},
                         }
-                        this.install_repository(repository, None, window, cx);
+                        this.history.update(cx, |history, cx| history.load(&root, window, cx));
+                        this.read_snapshot(root, WatchChanges::all(), window, cx);
                     },
                     Err(error) => {
                         this.advance_after_index = None;
-                        this.show_repository_error(error, window, cx);
+                        match origin {
+                            OpenOrigin::Explicit => this.show_repository_error(error, window, cx),
+                            OpenOrigin::Refresh => {
+                                this.snapshot_invalid = true;
+                                this.repository_error = Some(error.to_string().into());
+                            },
+                            OpenOrigin::Restore => {},
+                        }
+                        this.notify_workspace_changed(cx);
+                        this.schedule_refresh(window, cx);
                     },
                 }
-                this.notify_workspace_changed(cx);
             });
         });
         self.repository_read = Some(task);
@@ -430,6 +677,8 @@ impl WorkspaceView {
         }
         if self.repository_root() != Some(opening.root.as_path()) {
             self.watch_task = None;
+            self.watch_error = None;
+            self.snapshot_invalid = false;
             self.clear_patch(window, cx);
             self.historical_diff = None;
             self.selected = None;
@@ -442,7 +691,6 @@ impl WorkspaceView {
             });
             self.commit_panel.update(cx, |panel, cx| panel.clear_repository(window, cx));
         }
-        self.history.update(cx, |history, cx| history.load(&opening.root, window, cx));
         self.opening = Some(opening);
         cx.notify();
     }
@@ -461,7 +709,7 @@ impl WorkspaceView {
                 (i18n::no_worktree_title, i18n::no_worktree_description(&path))
             },
             error => {
-                self.repository_error = Some(error.to_string());
+                self.repository_error = Some(error.to_string().into());
                 return;
             },
         };
@@ -473,38 +721,25 @@ impl WorkspaceView {
     fn watch_repository(watch: RepositoryWatch, window: &Window, cx: &Context<Self>) -> Task<()> {
         cx.spawn_in(window, async move |this, cx| {
             while watch.wait_for_event().await {
-                let mut changes = WatchChanges::default();
-                loop {
-                    watch.wait_for_batch().await;
-                    let Ok(previous) = this.update_in(cx, |this, _, cx| {
-                        if this.file_commands_busy(cx) { None } else { this.repository.clone() }
-                    }) else {
+                match watch.take_changes() {
+                    Ok(changes) => {
+                        if this
+                            .update_in(cx, |this, window, cx| {
+                                this.queue_refresh(changes, window, cx)
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
+                    },
+                    Err(error) => {
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            this.watch_task = None;
+                            this.watch_error = Some(error);
+                            this.queue_refresh(WatchChanges::all(), window, cx);
+                        });
                         return;
-                    };
-                    let Some(previous) = previous else { continue };
-                    changes.merge(watch.take_changes());
-                    let root = previous.root().to_owned();
-                    let result = cx
-                        .background_spawn(async move { Worktree::open(root)?.into_snapshot() })
-                        .await;
-                    let handled = this.update_in(cx, |this, window, cx| {
-                        let Some(current) = &this.repository else { return true };
-                        if current.root() != previous.root() {
-                            return true;
-                        }
-                        if !Rc::ptr_eq(current, &previous) || this.file_commands_busy(cx) {
-                            return false;
-                        }
-                        if let Ok(repository) = result {
-                            this.install_repository(repository, Some(&changes), window, cx);
-                        }
-                        true
-                    });
-                    match handled {
-                        Ok(true) => break,
-                        Ok(false) => {},
-                        Err(_) => return,
-                    }
+                    },
                 }
             }
         })
@@ -513,30 +748,31 @@ impl WorkspaceView {
     fn install_repository(
         &mut self,
         repository: RepositorySnapshot,
-        changes: Option<&WatchChanges>,
+        changes: &WatchChanges,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let same_repository =
             self.repository.as_ref().is_some_and(|previous| previous.root() == repository.root());
         if !same_repository {
-            settings::remember_repository(repository.root().to_path_buf(), cx);
+            settings::remember_repository(repository.root(), cx);
         }
         let opened_early = self.opening.take().is_some();
-        if !opened_early && changes.is_none_or(WatchChanges::affects_history) {
-            self.history.update(cx, |history, cx| history.load(repository.root(), window, cx));
-        }
-        let (selection_changed, same_file) =
-            if changes.is_some() && self.repository.as_deref() == Some(&repository) {
-                (false, true)
-            } else {
-                let selected = self.install_file_list(repository, same_repository, window, cx);
-                let changed = selected != self.selected;
-                let same_file = same_worktree_file(self.selected.as_ref(), selected.as_ref());
-                self.selected = selected;
-                (changed, same_file)
-            };
-        if (same_repository || opened_early) && self.historical_diff.is_some() {
+        let (selection_changed, same_file) = if self.repository.as_deref() == Some(&repository) {
+            (false, true)
+        } else {
+            let selected = self.install_file_list(repository, same_repository, window, cx);
+            let changed = selected != self.selected;
+            let same_file = same_worktree_file(self.selected.as_ref(), selected.as_ref());
+            self.selected = selected;
+            (changed, same_file)
+        };
+        if (same_repository || opened_early)
+            && let Some((id, file)) = &self.historical_diff
+        {
+            if changes.invalidates_historical_diff() {
+                self.select_commit_file(*id, file.clone(), window, cx);
+            }
             return;
         }
         self.historical_diff = None;
@@ -546,9 +782,7 @@ impl WorkspaceView {
             }
             return;
         };
-        let reload = !same_repository
-            || selection_changed
-            || changes.is_none_or(|event| event.affects_diff(file));
+        let reload = !same_repository || selection_changed || changes.affects_diff(file);
         if !same_repository || !same_file {
             self.set_patch_status(PatchStatus::loading(), window, cx);
         }
@@ -605,8 +839,10 @@ impl WorkspaceView {
         let (Some(repository), Some(file)) = (&self.repository, &self.selected) else { return };
         let root = repository.root().to_owned();
         let file = file.clone();
-        let read = cx.background_spawn(async move { Worktree::open(&root)?.change_diff(&file) });
-        self.load_patch(read, window, cx);
+        let read = cx.background_spawn(async move {
+            Worktree::open(&root)?.change_diff(&file).map(PreparedFileDiff::from)
+        });
+        self.load_patch(read, None, window, cx);
     }
 
     fn select_commit_file(
@@ -619,12 +855,22 @@ impl WorkspaceView {
         let Some(root) = self.repository_root().map(Path::to_owned) else { return };
         self.advance_after_index = None;
         self.historical_diff = Some((id, file.clone()));
+        self.clear_patch(window, cx);
+        if let Some(diff) = self.commit_diffs.lookup(id, &file) {
+            self.install_patch(Ok(PreparedFileDiff::Text(diff)), window, cx);
+            self.notify_workspace_changed(cx);
+            return;
+        }
         self.set_patch_status(PatchStatus::loading(), window, cx);
-        let read =
-            cx.background_spawn(
-                async move { Worktree::discover(&root)?.commit_file_diff(id, &file) },
-            );
-        self.load_patch(read, window, cx);
+        let read = cx.background_spawn(async move {
+            Worktree::open(&root)?.commit_file_diff(id, &file).map(PreparedFileDiff::from)
+        });
+        self.load_patch(read, Some(self.commit_diff_generation), window, cx);
+    }
+
+    fn invalidate_commit_diffs(&mut self) {
+        self.commit_diffs.clear();
+        self.commit_diff_generation += 1;
     }
 
     fn missing_diff_side(&self) -> Option<DiffSide> {
@@ -637,17 +883,6 @@ impl WorkspaceView {
             Delta::Added | Delta::Untracked => Some(DiffSide::Original),
             Delta::Deleted => Some(DiffSide::Modified),
             _ => None,
-        }
-    }
-
-    fn sync_diff_mode(&self, cx: &mut Context<Self>) {
-        let mode = if self.missing_diff_side().is_some() {
-            DiffMode::Unified
-        } else {
-            self.preferred_diff_mode
-        };
-        if self.diff_view.read(cx).mode(cx) != mode {
-            self.diff_view.update(cx, |view, cx| view.set_mode(mode, cx));
         }
     }
 
@@ -675,10 +910,10 @@ impl WorkspaceView {
     fn load_patch(
         &mut self,
         read: Task<PatchReadResult>,
+        cache_generation: Option<u64>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.sync_diff_mode(cx);
         self.patch_revision += 1;
         let revision = self.patch_revision;
         self.patch_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -688,12 +923,18 @@ impl WorkspaceView {
                     return;
                 }
                 this.patch_task = None;
+                if cache_generation == Some(this.commit_diff_generation)
+                    && let (Some((id, file)), Ok(PreparedFileDiff::Text(diff))) =
+                        (&this.historical_diff, &result)
+                    && diff.history_cache_bytes().is_some()
+                {
+                    this.commit_diffs.insert(*id, file.clone(), diff.clone());
+                }
                 this.install_patch(result, window, cx);
+                this.notify_workspace_changed(cx);
             });
         }));
-        if self.patch_status.is_loading() {
-            cx.notify();
-        }
+        self.notify_workspace_changed(cx);
     }
 
     fn install_patch(
@@ -703,28 +944,44 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         let status = match result {
-            Ok(FileDiff::Images(images)) => {
+            Ok(PreparedFileDiff::Images(images)) => {
                 self.diff_view.update(cx, DiffView::clear);
                 PatchStatus::images(images)
             },
-            Ok(FileDiff::Text(bundle)) if !bundle.files().is_empty() => {
-                let fingerprint = bundle.fingerprint();
+            Ok(PreparedFileDiff::Text(prepared)) if prepared.is_available() => {
+                let fingerprint = prepared.fingerprint();
                 let preserve_viewport = self.patch_status.is_ready();
                 if fingerprint.is_some() && self.patch_status.fingerprint() == fingerprint {
                     return;
                 }
                 let target = self.diff_target();
-                if let (Some(root), Some(target)) =
-                    (self.repository_root().map(Path::to_owned), target)
-                {
+                if let (Some(root), Some(target)) = (self.repository_root(), target) {
+                    let mode = if self.missing_diff_side().is_some() {
+                        DiffMode::Unified
+                    } else {
+                        self.preferred_diff_mode
+                    };
                     self.diff_view.update(cx, |view, cx| {
-                        view.load(root, bundle, target, preserve_viewport, window, cx);
+                        view.load(
+                            root,
+                            prepared,
+                            target,
+                            DiffPresentation::new(preserve_viewport, mode),
+                            window,
+                            cx,
+                        );
                     });
                 }
                 self.patch_status.ready(fingerprint)
             },
-            Ok(_) => PatchStatus::unavailable(),
-            Err(error) => PatchStatus::error(&error),
+            Ok(_) => {
+                self.diff_view.update(cx, DiffView::clear);
+                PatchStatus::unavailable()
+            },
+            Err(error) => {
+                self.diff_view.update(cx, DiffView::clear);
+                PatchStatus::error(&error)
+            },
         };
         self.set_patch_status(status, window, cx);
         cx.notify();
@@ -732,11 +989,9 @@ impl WorkspaceView {
 
     fn diff_target(&self) -> Option<DiffTarget> {
         if let Some((_, file)) = &self.historical_diff {
-            return Some(DiffTarget::new(file.path().to_path_buf(), None));
+            return Some(DiffTarget::new(file.path(), None));
         }
-        self.selected
-            .as_ref()
-            .map(|file| DiffTarget::new(file.path().to_path_buf(), Some(file.group())))
+        self.selected.as_ref().map(|file| DiffTarget::new(file.path(), Some(file.group())))
     }
 
     fn file_position(&self, cx: &App) -> Option<(usize, usize)> {
@@ -792,9 +1047,9 @@ impl WorkspaceView {
                 file_list_header(
                     i18n::commit(),
                     self.opening.is_none().then(|| i18n::changes_count(count)),
-                    repository
+                    self.line_totals
                         .filter(|_| count > 0)
-                        .map(|repo| ("changes-line-totals", repo.line_totals())),
+                        .map(|totals| ("changes-line-totals", totals)),
                     cx,
                 )
                 .py_1p5()
@@ -848,9 +1103,10 @@ impl WorkspaceView {
         );
         if let Some((root, branch)) = self.repository_identity() {
             let path = SharedString::from(root.display().to_string());
-            let name = root
-                .file_name()
-                .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned().into());
+            let name = root.file_name().map_or_else(
+                || path.clone(),
+                |name| SharedString::from(name.to_string_lossy().as_ref()),
+            );
             bar = bar.child(
                 h_flex()
                     .id("repository-name")
@@ -896,6 +1152,12 @@ impl WorkspaceView {
     }
 }
 
+fn trace_git_phase(phase: &'static str, start: std::time::Instant) {
+    if std::env::var_os("ARBOR_TRACE_GIT").is_some() {
+        eprintln!("arbor git {phase}: {:.2} ms", start.elapsed().as_secs_f64() * 1_000.);
+    }
+}
+
 fn same_worktree_file(previous: Option<&FileChange>, next: Option<&FileChange>) -> bool {
     previous.zip(next).is_some_and(|(previous, next)| {
         previous.path() == next.path() && previous.group() == next.group()
@@ -938,6 +1200,10 @@ impl Render for WorkspaceView {
                 this.choose_repository(window, cx);
             }))
             .on_action(cx.listener(|this, _: &RefreshChanges, window, cx| this.refresh(window, cx)))
+            .on_action(cx.listener(|this, _: &RefreshWorkspaceLocale, window, cx| {
+                this.history.update(cx, |history, cx| history.refresh_locale(window, cx));
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &ToggleChangesSidebar, window, cx| {
                 this.toggle_sidebar(window, cx);
             }))
@@ -946,21 +1212,30 @@ impl Render for WorkspaceView {
             }))
             .on_action(|_: &OpenSettings, window, cx| settings::open(window, cx))
             .child(self.toolbar(cx))
-            .children(self.repository_error.as_ref().map(|error| {
-                div()
-                    .flex_shrink_0()
-                    .mx_1()
-                    .mb_1()
-                    .px_3()
-                    .py_1p5()
-                    .rounded(cx.theme().radius_lg)
-                    .border_1()
-                    .border_color(theme::error_border(cx))
-                    .bg(theme::error_surface(cx))
-                    .text_sm()
-                    .text_color(cx.theme().danger)
-                    .child(error.clone())
-            }))
+            .children(
+                self.repository_error
+                    .clone()
+                    .or_else(|| {
+                        self.watch_error
+                            .as_deref()
+                            .map(|error| SharedString::from(i18n::watcher_unavailable(error)))
+                    })
+                    .map(|error| {
+                        div()
+                            .flex_shrink_0()
+                            .mx_1()
+                            .mb_1()
+                            .px_3()
+                            .py_1p5()
+                            .rounded(cx.theme().radius_lg)
+                            .border_1()
+                            .border_color(theme::error_border(cx))
+                            .bg(theme::error_surface(cx))
+                            .text_sm()
+                            .text_color(cx.theme().danger)
+                            .child(error)
+                    }),
+            )
             .child(
                 div().flex_1().min_h_0().px_1().pb_1().child(
                     h_resizable("commit-and-editor")

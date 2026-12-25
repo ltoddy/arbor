@@ -15,7 +15,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement as _, Styled as _, WeakEntity, Window, div,
+    MouseDownEvent, ParentElement as _, SharedString, Styled as _, WeakEntity, Window, div,
 };
 
 use crate::repository::DiffAction;
@@ -54,7 +54,9 @@ impl DiffView {
             && self.model.as_ref().is_some_and(|model| model.is_block_discardable());
         let view = cx.weak_entity();
         let snapshot = Rc::new(snapshot);
-        let label = action_label(action);
+        let label = SharedString::new_static(action_label(action));
+        let discard = DiffAction::discard_block();
+        let discard_label = discardable.then(|| SharedString::new_static(action_label(discard)));
         Some(split.block_controls(markers, move |marker, cx| {
             let hover = cx.theme().accent;
             let checkbox = Checkbox::new(marker.id().clone())
@@ -62,17 +64,15 @@ impl DiffView {
                 .size_full()
                 .items_center()
                 .justify_center()
-                .accessibility_label(label)
-                .tooltip(label)
+                .accessibility_label(label.clone())
+                .tooltip(label.clone())
                 .checked(action == DiffAction::Unstage)
                 .disabled(busy)
                 .when(!busy, |checkbox| checkbox.hover(move |style| style.bg(hover)))
                 .on_change(on_marker_action(&view, &snapshot, marker, action));
             let mut row = h_flex().size_full().justify_center().gap_0p5();
             row = row.child(div().w_5().h_full().block_mouse_except_scroll().child(checkbox));
-            if discardable {
-                let discard = DiffAction::discard_block();
-                let label = action_label(discard);
+            if let Some(label) = &discard_label {
                 row = row.child(
                     div().w_5().h_full().block_mouse_except_scroll().child(
                         Button::new((marker.id().clone(), "discard"))
@@ -80,8 +80,8 @@ impl DiffView {
                             .ghost()
                             .size_full()
                             .icon(action_icon(discard))
-                            .accessibility_label(label)
-                            .tooltip(label)
+                            .accessibility_label(label.clone())
+                            .tooltip(label.clone())
                             .disabled(busy)
                             .on_click(on_marker_action(&view, &snapshot, marker, discard)),
                     ),
@@ -113,13 +113,13 @@ impl DiffView {
             });
         if let Some((markers, action, busy)) = self.block_controls(cx) {
             let view = cx.weak_entity();
+            let label = SharedString::new_static(action_label(action));
             diff = diff.gutter_markers(markers).render_gutter_marker(move |marker, _, _| {
-                let label = action_label(action);
                 Button::new(marker.id().clone())
                     .xsmall()
                     .icon(action_icon(action))
-                    .accessibility_label(label)
-                    .tooltip(label)
+                    .accessibility_label(label.clone())
+                    .tooltip(label.clone())
                     .disabled(busy)
                     .on_click(on_marker_action(&view, &snapshot, marker, action))
                     .ghost()

@@ -1,14 +1,104 @@
-use std::fs::{self, Metadata};
+use std::fs::{self, Metadata, OpenOptions};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use git2::{FileMode, Index, IndexEntryExtendedFlag, Repository, RepositoryOpenFlags};
+use git2::{
+    FileMode, Index, IndexEntryExtendedFlag, ObjectType, Oid, Repository, RepositoryOpenFlags,
+};
 
 use crate::repository::git_worktree::{CommandError, GitWorktree};
 use crate::repository::worktree::{FileChange, change_statuses, delta_path};
 
+#[derive(Debug)]
+pub struct DiscardSnapshot {
+    root: PathBuf,
+    file: FileChange,
+    index: (Oid, u32),
+    worktree: Option<WorktreeContent>,
+}
+
+impl DiscardSnapshot {
+    fn new(
+        root: impl Into<PathBuf>,
+        file: FileChange,
+        index: (Oid, u32),
+        worktree: Option<WorktreeContent>,
+    ) -> Self {
+        let root = root.into();
+        Self { root, file, index, worktree }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct WorktreeContent {
+    blob: Oid,
+    permissions: fs::Permissions,
+    symlink: bool,
+}
+
+impl WorktreeContent {
+    fn read(path: impl AsRef<Path>, metadata: &Metadata) -> Result<Self, CommandError> {
+        let path = path.as_ref();
+        let symlink = metadata.is_symlink();
+        let blob = if symlink {
+            let target = fs::read_link(path)
+                .map_err(|source| CommandError::io("read the symlink target", path, source))?;
+            Oid::hash_object(ObjectType::Blob, target.as_os_str().as_encoded_bytes())
+        } else if metadata.is_file() {
+            Oid::hash_file(ObjectType::Blob, path)
+        } else {
+            return Err(unsafe_worktree_path(path));
+        }
+        .map_err(|source| {
+            CommandError::invalid(format!("cannot hash '{}': {source}", path.display()))
+        })?;
+        Ok(Self { blob, permissions: metadata.permissions(), symlink })
+    }
+}
+
 impl GitWorktree {
-    pub fn discard_unstaged(&self, file: &FileChange) -> Result<(), CommandError> {
+    pub fn prepare_discard(&self, file: &FileChange) -> Result<DiscardSnapshot, CommandError> {
+        let repository = self.discard_repository()?;
+        let (index, worktree) = self.inspect_discard(&repository, file)?;
+        Ok(DiscardSnapshot::new(self.root.clone(), file.clone(), index, worktree))
+    }
+
+    pub fn discard_confirmed(&self, snapshot: &DiscardSnapshot) -> Result<(), CommandError> {
+        let file = &snapshot.file;
+        let path = file.path();
+        if self.root != snapshot.root || Self::resolve_root(&self.requested_root)? != self.root {
+            return Err(stale_change(path));
+        }
+        let repository = self.discard_repository()?;
+        let lock = repository.path().join("index.lock");
+        OpenOptions::new().write(true).create_new(true).open(&lock).map_err(|source| {
+            CommandError::io("lock the index before discarding", &lock, source)
+        })?;
+        let _lock = tempfile::TempPath::try_from_path(&lock)
+            .map_err(|source| CommandError::io("guard the index lock", &lock, source))?;
+        let (index, worktree) = self.inspect_discard(&repository, file)?;
+        if index != snapshot.index || worktree != snapshot.worktree {
+            return Err(stale_change(path));
+        }
+        let restore_path = file.previous_path().unwrap_or(path);
+        if let Some(expected) = &worktree {
+            self.replace_worktree_path(restore_path, path, expected)
+        } else {
+            self.restore_worktree_path(restore_path)
+        }
+    }
+
+    fn discard_repository(&self) -> Result<Repository, CommandError> {
+        self.check_root()?;
+        Repository::open_ext(&self.root, RepositoryOpenFlags::NO_SEARCH, [] as [&Path; 0])
+            .map_err(|source| CommandError::invalid(format!("cannot open the worktree: {source}")))
+    }
+
+    fn inspect_discard(
+        &self,
+        repository: &Repository,
+        file: &FileChange,
+    ) -> Result<((Oid, u32), Option<WorktreeContent>), CommandError> {
         let path = file.path();
         if !file.is_discardable() {
             return Err(CommandError::invalid(format!(
@@ -23,12 +113,6 @@ impl GitWorktree {
             validate_discard_path(previous)?;
         }
         let restore_path = previous.unwrap_or(path);
-        self.check_root()?;
-        let repository =
-            Repository::open_ext(&self.root, RepositoryOpenFlags::NO_SEARCH, [] as [&Path; 0])
-                .map_err(|source| {
-                    CommandError::invalid(format!("cannot open the worktree: {source}"))
-                })?;
         for git_dir in [repository.path(), repository.commondir()] {
             let git_dir = git_dir.canonicalize().map_err(|source| {
                 CommandError::io("resolve Git metadata directory", git_dir, source)
@@ -55,7 +139,7 @@ impl GitWorktree {
             }
         }
 
-        let statuses = change_statuses(&repository).map_err(|source| {
+        let statuses = change_statuses(repository).map_err(|source| {
             CommandError::invalid(format!("cannot read worktree status: {source}"))
         })?;
         let is_current = statuses.iter().any(|entry| {
@@ -73,13 +157,20 @@ impl GitWorktree {
         let index = repository
             .index()
             .map_err(|source| CommandError::invalid(format!("cannot read the index: {source}")))?;
-        validate_discard_index(&index, restore_path, previous.map(|_| path))?;
-
-        if let Some(previous) = previous {
-            self.discard_worktree_rename(previous, path)
-        } else {
-            self.restore_worktree_path(path)
+        let index = validate_discard_index(&index, restore_path, previous.map(|_| path))?;
+        let worktree = self
+            .inspect_discard_path(path)?
+            .map(|metadata| {
+                if !self.has_exact_name(path)? {
+                    return Err(unsafe_worktree_path(path));
+                }
+                WorktreeContent::read(self.root.join(path), &metadata)
+            })
+            .transpose()?;
+        if (file.status() == git2::Delta::Deleted) != worktree.is_none() {
+            return Err(stale_change(path));
         }
+        Ok((index, worktree))
     }
 
     fn inspect_discard_path(
@@ -116,17 +207,16 @@ impl GitWorktree {
         let path = path.as_ref();
         self.checked(
             "restore the selected worktree path from the index",
-            self.literal_command()
-                .args(["restore", "--worktree", "--overlay", "--no-recurse-submodules", "--"])
-                .arg(path),
+            self.command().args(["checkout-index", "--"]).arg(path),
         )?;
         Ok(())
     }
 
-    fn discard_worktree_rename(
+    fn replace_worktree_path(
         &self,
         previous: impl AsRef<Path>,
         destination: impl AsRef<Path>,
+        expected: &WorktreeContent,
     ) -> Result<(), CommandError> {
         let previous = previous.as_ref();
         let destination = destination.as_ref();
@@ -135,16 +225,16 @@ impl GitWorktree {
         let backup = tempfile::Builder::new()
             .prefix(".arbor-discard-")
             .tempdir_in(parent)
-            .map_err(|source| CommandError::io("create a rename backup", parent, source))?;
+            .map_err(|source| CommandError::io("create a worktree backup", parent, source))?;
         let saved = backup.path().join("destination");
         fs::rename(&full_destination, &saved).map_err(|source| {
-            CommandError::io("back up the renamed file", &full_destination, source)
+            CommandError::io("back up the worktree file", &full_destination, source)
         })?;
 
         let restore = (|| {
             let metadata = worktree_metadata(&saved)?.ok_or_else(|| stale_change(destination))?;
-            if !metadata.is_file() && !metadata.is_symlink() {
-                return Err(unsafe_worktree_path(destination));
+            if WorktreeContent::read(&saved, &metadata)? != *expected {
+                return Err(stale_change(destination));
             }
             if self.inspect_discard_path(previous)?.is_some() {
                 return Err(occupied_path(previous));
@@ -156,23 +246,36 @@ impl GitWorktree {
                 if metadata.is_some() {
                     return Err(occupied_path(destination));
                 }
-                fs::rename(&saved, &full_destination).map_err(|source| {
-                    CommandError::io("put the renamed file back", &full_destination, source)
+                fs::hard_link(&saved, &full_destination).map_err(|source| {
+                    CommandError::io("put the worktree file back", &full_destination, source)
                 })
             });
             if let Err(rollback_error) = rollback {
                 let backup_path = backup.keep();
                 return Err(CommandError::invalid(format!(
-                    "{restore_error}; {rollback_error}; the renamed file was saved at '{}'",
+                    "{restore_error}; {rollback_error}; the worktree file was saved at '{}'",
                     backup_path.join("destination").display()
                 )));
             }
             return Err(restore_error);
         }
+        let unchanged = worktree_metadata(&saved)
+            .and_then(|metadata| {
+                let metadata = metadata.ok_or_else(|| stale_change(destination))?;
+                WorktreeContent::read(&saved, &metadata)
+            })
+            .is_ok_and(|actual| actual == *expected);
+        if !unchanged {
+            let backup_path = backup.keep().join("destination");
+            return Err(CommandError::invalid(format!(
+                "the worktree file changed during discard; it was saved at '{}'",
+                backup_path.display()
+            )));
+        }
         let backup_path = backup.path().to_owned();
         backup
             .close()
-            .map_err(|source| CommandError::io("remove the rename backup", backup_path, source))
+            .map_err(|source| CommandError::io("remove the worktree backup", backup_path, source))
     }
 }
 
@@ -195,12 +298,12 @@ fn validate_discard_index(
     index: &Index,
     restore_path: impl AsRef<Path>,
     destination: Option<&Path>,
-) -> Result<(), CommandError> {
-    const STAGE_MASK: u16 = 0x3000;
+) -> Result<(Oid, u32), CommandError> {
     let restore_path = restore_path.as_ref();
+    const STAGE_MASK: u16 = 0x3000;
     let restore = restore_path.as_os_str().as_encoded_bytes();
     let destination = destination.map(|path| path.as_os_str().as_encoded_bytes());
-    let mut tracked = false;
+    let mut tracked = None;
     for entry in index.iter() {
         let name = entry.path.as_slice();
         if destination.is_some_and(|path| paths_overlap(path, name))
@@ -215,7 +318,7 @@ fn validate_discard_index(
             continue;
         }
         let flags = IndexEntryExtendedFlag::from_bits_retain(entry.flags_extended);
-        if tracked
+        if tracked.is_some()
             || entry.flags & STAGE_MASK != 0
             || !matches!(entry.mode, 0o100644 | 0o100755 | 0o120000)
             || flags.intersects(
@@ -227,15 +330,14 @@ fn validate_discard_index(
                 restore_path.display()
             )));
         }
-        tracked = true;
+        tracked = Some((entry.id, entry.mode));
     }
-    if !tracked {
-        return Err(CommandError::invalid(format!(
+    tracked.ok_or_else(|| {
+        CommandError::invalid(format!(
             "'{}' is no longer present in the index",
             restore_path.display()
-        )));
-    }
-    Ok(())
+        ))
+    })
 }
 
 fn paths_overlap(a: &[u8], b: &[u8]) -> bool {

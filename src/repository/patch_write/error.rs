@@ -19,8 +19,6 @@ pub enum GitOperationError {
     StaleDiff,
     #[error("{}", i18n::changed_before_apply())]
     DiffChangedBeforeApply,
-    #[error("{}", i18n::single_file_patch())]
-    ExpectedOneFilePatch,
     #[error("{}", i18n::binary_write())]
     BinaryWriteUnsupported,
     #[error("{}", i18n::unsupported_delta())]
@@ -57,8 +55,6 @@ pub enum GitOperationError {
     WriteLockPoisoned,
     #[error("{}", i18n::patch_unavailable())]
     PatchUnavailable,
-    #[error("{}", i18n::missing_delta())]
-    MissingFileDelta,
     #[error("{}", i18n::no_worktree_title())]
     NoWorkdir,
     #[error("{}", i18n::apply_stdin())]
@@ -67,8 +63,6 @@ pub enum GitOperationError {
     NonUtf8WritePatch { source: std::string::FromUtf8Error },
     #[error("{}: {source}", i18n::git_io_failed())]
     ResolvingRepositoryWorkdir { source: std::io::Error },
-    #[error("{}: {source}", i18n::repo_failed())]
-    IndexPathIsNotUtf8 { source: std::str::Utf8Error },
     #[error("{}", i18n::start_apply())]
     StartingGitApply { source: std::io::Error },
     #[error("{action} '{path}': {source}")]
@@ -108,10 +102,6 @@ impl GitOperationError {
 
     pub fn diff_changed_before_apply() -> Self {
         Self::DiffChangedBeforeApply
-    }
-
-    pub fn expected_one_file_patch() -> Self {
-        Self::ExpectedOneFilePatch
     }
 
     pub fn binary_write_unsupported() -> Self {
@@ -186,10 +176,6 @@ impl GitOperationError {
         Self::PatchUnavailable
     }
 
-    pub fn missing_file_delta() -> Self {
-        Self::MissingFileDelta
-    }
-
     pub fn no_workdir() -> Self {
         Self::NoWorkdir
     }
@@ -206,24 +192,27 @@ impl GitOperationError {
         Self::ResolvingRepositoryWorkdir { source }
     }
 
-    pub fn index_path_is_not_utf8(source: std::str::Utf8Error) -> Self {
-        Self::IndexPathIsNotUtf8 { source }
-    }
-
     pub fn starting_git_apply(source: std::io::Error) -> Self {
         Self::StartingGitApply { source }
     }
 
     pub fn git(action: impl Into<String>, path: impl Into<PathBuf>, source: git2::Error) -> Self {
-        Self::Git { action: action.into(), path: path.into(), source }
+        let path = path.into();
+        Self::Git { action: action.into(), path, source }
     }
 
     pub fn io(action: impl Into<String>, path: impl Into<PathBuf>, source: std::io::Error) -> Self {
-        Self::Io { action: action.into(), path: path.into(), source }
+        let path = path.into();
+        Self::Io { action: action.into(), path, source }
     }
 
     pub fn applying_partial_index_patch(source: GitOperationError) -> Self {
         Self::ApplyingPartialIndexPatch { source: Box::new(source) }
+    }
+
+    pub fn needs_revalidation(&self) -> bool {
+        matches!(self, Self::ApplyingPartialIndexPatch { source }
+            if !matches!(source.as_ref(), Self::StartingGitApply { .. }))
     }
 
     pub fn wait_apply(check: bool, source: std::io::Error) -> Self {

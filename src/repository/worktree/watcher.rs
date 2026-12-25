@@ -5,44 +5,134 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
-use git2::{ErrorCode, Repository};
+use git2::{ErrorCode, Oid, Repository};
 use gpui_kit::BackgroundExecutor;
 use notify::event::{CreateKind, MetadataKind, ModifyKind, RemoveKind};
 use notify::{
     Config, Event, EventHandler, EventKind, PollWatcher, RecommendedWatcher, RecursiveMode, Watcher,
 };
 
-use crate::repository::worktree::Worktree;
 use crate::repository::worktree::snapshot::{ChangeGroup, FileChange};
+use crate::repository::worktree::{BranchKind, Worktree};
 
 #[derive(Debug, Default)]
 pub struct WatchChanges {
     paths: HashSet<PathBuf>,
     diff: bool,
     history: bool,
+    head_check: bool,
+    historical_diff: bool,
+    rebind: bool,
 }
 
 impl WatchChanges {
+    pub fn worktree() -> Self {
+        Self { diff: true, ..Self::default() }
+    }
+
+    pub fn commit() -> Self {
+        Self { diff: true, history: true, ..Self::default() }
+    }
+
+    pub fn all() -> Self {
+        Self { historical_diff: true, ..Self::commit() }
+    }
+
+    pub fn affects_worktree(&self) -> bool {
+        self.has_worktree_change() || self.head_check
+    }
+
+    pub fn has_worktree_change(&self) -> bool {
+        self.diff || !self.paths.is_empty()
+    }
+
+    pub fn needs_rebind(&self) -> bool {
+        self.rebind
+    }
+
+    pub fn needs_head_check(&self) -> bool {
+        self.head_check && !self.diff
+    }
+
+    pub fn resolve_head_check(
+        &mut self,
+        root: impl AsRef<Path>,
+        branch: &BranchKind,
+        head_id: Option<Oid>,
+    ) {
+        let root = root.as_ref();
+        if self.needs_head_check()
+            && !Worktree::open(root)
+                .is_ok_and(|worktree| Self::head_matches(&worktree.repository, branch, head_id))
+        {
+            self.invalidate_worktree();
+        }
+        self.head_check = false;
+    }
+
+    fn head_matches(repository: &Repository, branch: &BranchKind, head_id: Option<Oid>) -> bool {
+        if !repository
+            .path()
+            .join("HEAD")
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_file())
+        {
+            return false;
+        }
+        let Ok(head) = repository.find_reference("HEAD") else { return false };
+        match branch {
+            BranchKind::Named(name) => {
+                let reference = format!("refs/heads/{name}");
+                if head.symbolic_target_bytes() != Some(reference.as_bytes()) {
+                    return false;
+                }
+                let same_id = match repository.find_reference(&reference) {
+                    Ok(reference) => reference.target().is_some_and(|id| Some(id) == head_id),
+                    Err(error) => error.code() == ErrorCode::NotFound && head_id.is_none(),
+                };
+                same_id
+                    && repository.find_reference("HEAD").is_ok_and(|head| {
+                        head.symbolic_target_bytes() == Some(reference.as_bytes())
+                    })
+            },
+            BranchKind::DetachedHead | BranchKind::DetachedAt(_) => {
+                head.target().is_some_and(|id| Some(id) == head_id)
+            },
+            BranchKind::Unknown => false,
+        }
+    }
+
+    pub fn invalidates_historical_diff(&self) -> bool {
+        self.historical_diff
+    }
+
     const PATH_LIMIT: usize = 256;
 
-    fn add_path(&mut self, path: impl AsRef<Path>) {
-        let path = path.as_ref();
+    fn invalidate_worktree(&mut self) {
+        self.diff = true;
+        self.paths.clear();
+    }
+
+    fn add_path(&mut self, path: impl AsRef<Path> + Into<PathBuf>) {
+        let relative = path.as_ref();
+        self.historical_diff |= is_rule_file(relative);
         if self.diff {
             return;
         }
         if self.paths.len() >= Self::PATH_LIMIT {
-            self.diff = true;
-            self.paths.clear();
+            self.invalidate_worktree();
         } else {
-            self.paths.insert(path.to_owned());
+            self.paths.insert(path.into());
         }
     }
 
     pub fn merge(&mut self, other: Self) {
         self.history |= other.history;
-        self.diff |= other.diff;
-        if self.diff {
-            self.paths.clear();
+        self.head_check |= other.head_check;
+        self.historical_diff |= other.historical_diff;
+        self.rebind |= other.rebind;
+        if other.diff {
+            self.invalidate_worktree();
         } else {
             for path in other.paths {
                 self.add_path(path);
@@ -56,20 +146,22 @@ impl WatchChanges {
 
     pub fn affects_diff(&self, file: &FileChange) -> bool {
         self.diff
-            || (file.group() == ChangeGroup::Unstaged
-                && self.paths.iter().any(|path| {
-                    let ancestor = if is_rule_file(path) {
-                        path.parent().unwrap_or(path)
-                    } else {
-                        path.as_path()
-                    };
-                    file.path().starts_with(ancestor)
-                        || file.previous_path().is_some_and(|path| path.starts_with(ancestor))
-                }))
+            || self.head_check
+            || self.paths.iter().any(|path| {
+                let ancestor = if is_rule_file(path) {
+                    path.parent().unwrap_or(path)
+                } else if file.group() == ChangeGroup::Unstaged {
+                    path.as_path()
+                } else {
+                    return false;
+                };
+                file.path().starts_with(ancestor)
+                    || file.previous_path().is_some_and(|path| path.starts_with(ancestor))
+            })
     }
 
     fn is_empty(&self) -> bool {
-        !self.diff && !self.history && self.paths.is_empty()
+        !self.affects_worktree() && !self.history && !self.historical_diff
     }
 }
 
@@ -77,18 +169,17 @@ pub struct RepositoryWatch {
     watcher: Option<Box<dyn Watcher + Send>>,
     executor: BackgroundExecutor,
     signal: Receiver<()>,
-    pending: Arc<Mutex<WatchChanges>>,
+    pending: Arc<Mutex<Result<WatchChanges, String>>>,
 }
 
 impl RepositoryWatch {
-    const BATCH_DELAY: Duration = Duration::from_millis(200);
     const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
     fn new(
         watcher: Box<dyn Watcher + Send>,
         executor: BackgroundExecutor,
         signal: Receiver<()>,
-        pending: Arc<Mutex<WatchChanges>>,
+        pending: Arc<Mutex<Result<WatchChanges, String>>>,
     ) -> Self {
         Self { watcher: Some(watcher), executor, signal, pending }
     }
@@ -97,14 +188,10 @@ impl RepositoryWatch {
         self.signal.recv().await.is_ok()
     }
 
-    pub async fn wait_for_batch(&self) {
-        self.executor.timer(Self::BATCH_DELAY).await;
-    }
-
-    pub fn take_changes(&self) -> WatchChanges {
+    pub fn take_changes(&self) -> Result<WatchChanges, String> {
         let mut pending = self.pending.lock().expect("repository watch batch lock poisoned");
         let _ = self.signal.try_recv();
-        std::mem::take(&mut *pending)
+        std::mem::replace(&mut *pending, Ok(WatchChanges::default()))
     }
 }
 
@@ -121,13 +208,21 @@ impl Worktree {
         let paths = WatchPaths::new(self)?;
         let roots = paths.roots();
         let (send, signal) = async_channel::bounded(1);
-        let pending = Arc::new(Mutex::new(WatchChanges::default()));
+        let pending = Arc::new(Mutex::new(Ok(WatchChanges::default())));
         let handler = || {
             let batch = Arc::clone(&pending);
             let send = send.clone();
             let mut filter = WorkdirFilter::new(paths.clone());
             move |event: notify::Result<Event>| {
-                let Ok(mut event) = event else { return };
+                let mut event = match event {
+                    Ok(event) => event,
+                    Err(error) => {
+                        *batch.lock().expect("repository watch batch lock poisoned") =
+                            Err(error.to_string());
+                        let _ = send.try_send(());
+                        return;
+                    },
+                };
                 if !filter.retain_relevant_paths(&mut event) {
                     return;
                 }
@@ -147,9 +242,15 @@ impl Worktree {
     }
 }
 
-fn record_event(paths: &WatchPaths, event: &Event, batch: &Mutex<WatchChanges>, send: &Sender<()>) {
-    let mut changes = batch.lock().expect("repository watch batch lock poisoned");
-    paths.record(event, &mut changes);
+fn record_event(
+    paths: &WatchPaths,
+    event: &Event,
+    batch: &Mutex<Result<WatchChanges, String>>,
+    send: &Sender<()>,
+) {
+    let mut pending = batch.lock().expect("repository watch batch lock poisoned");
+    let Ok(changes) = &mut *pending else { return };
+    paths.record(event, changes);
     if !changes.is_empty() {
         let _ = send.try_send(());
     }
@@ -186,6 +287,7 @@ impl WorkdirFilter {
             return false;
         }
         if event.paths.is_empty() {
+            self.repository = None;
             return true;
         }
         event.paths.retain(|path| self.includes(path, event.kind));
@@ -203,16 +305,20 @@ impl WorkdirFilter {
         }
         let git = path.strip_prefix(&self.paths.git_dir).ok();
         let common = path.strip_prefix(&self.paths.common_dir).ok();
+        if self.paths.is_git_entry(path)
+            || git.is_some_and(|path| WatchPaths::changes_repository(path, kind))
+            || common.is_some_and(|path| WatchPaths::changes_repository(path, kind))
+        {
+            self.repository = None;
+            return true;
+        }
         if git.is_some() || common.is_some() {
-            if git == Some(Path::new("config.worktree")) || common == Some(Path::new("config")) {
-                self.repository = None;
-            }
             return true;
         }
         let Ok(relative) = path.strip_prefix(&self.paths.root) else {
             return false;
         };
-        if relative.as_os_str().is_empty() || relative == Path::new(".git") {
+        if relative.as_os_str().is_empty() {
             return true;
         }
         if self.repository.is_none() {
@@ -231,13 +337,15 @@ impl WorkdirFilter {
         kind: EventKind,
     ) -> Result<bool, git2::Error> {
         let path = path.as_ref();
+        if is_rule_file(path) {
+            return Ok(true);
+        }
         let folder_event = matches!(
             kind,
             EventKind::Create(CreateKind::Folder) | EventKind::Remove(RemoveKind::Folder)
         );
-        if !is_rule_file(path)
-            && (repository.is_path_ignored(path)?
-                || folder_event && repository.is_path_ignored(path.join(""))?)
+        if repository.is_path_ignored(path)?
+            || folder_event && repository.is_path_ignored(path.join(""))?
         {
             return Self::has_tracked_path(repository, path);
         }
@@ -308,8 +416,7 @@ impl WatchPaths {
 
     fn record(&self, event: &Event, changes: &mut WatchChanges) {
         if event.need_rescan() || event.paths.is_empty() && !event.kind.is_access() {
-            changes.diff = true;
-            changes.history = true;
+            changes.merge(WatchChanges::all());
             return;
         }
         if event.kind.is_access() {
@@ -318,30 +425,91 @@ impl WatchPaths {
         for path in &event.paths {
             let git = path.strip_prefix(&self.git_dir).ok();
             let common = path.strip_prefix(&self.common_dir).ok();
-            if git.is_some() || common.is_some() {
-                if git.is_some_and(|path| Self::matches(path, &["", "HEAD"]))
-                    || common.is_some_and(|path| {
-                        Self::matches(path, &["", "packed-refs"])
-                            || path.starts_with("refs") && !Self::is_lock(path)
-                    })
-                {
-                    changes.diff = true;
-                    changes.history = true;
-                } else if git.is_some_and(|path| Self::matches(path, &["index", "config.worktree"]))
-                    || common.is_some_and(|path| {
-                        Self::matches(path, &["config", "info", "info/attributes", "info/exclude"])
-                    })
-                {
-                    changes.diff = true;
-                } else if common
-                    .is_some_and(|path| path.starts_with("worktrees") && !Self::is_lock(path))
-                {
-                    changes.history = true;
-                }
+            let git_entry = self.is_git_entry(path);
+            if git_entry
+                || git.is_some_and(|path| Self::changes_repository(path, event.kind))
+                || common.is_some_and(|path| Self::changes_repository(path, event.kind))
+            {
+                changes.merge(WatchChanges::all());
+                changes.rebind |= git_entry
+                    && (git.is_none() || Self::directory_replaced(event.kind))
+                    || [git, common].into_iter().flatten().any(|path| {
+                        Self::matches(
+                            path,
+                            &["commondir", "gitdir", "commondir.lock", "gitdir.lock"],
+                        ) || path.as_os_str().is_empty() && Self::directory_replaced(event.kind)
+                    });
+            } else if git.is_some() || common.is_some() {
+                Self::record_metadata(git, common, event.kind, changes);
             } else if let Ok(relative) = path.strip_prefix(&self.root) {
                 changes.add_path(relative);
             }
         }
+    }
+
+    fn record_metadata(
+        git: Option<&Path>,
+        common: Option<&Path>,
+        kind: EventKind,
+        changes: &mut WatchChanges,
+    ) {
+        let renamed = matches!(kind, EventKind::Modify(ModifyKind::Name(_)));
+        let metadata = || [git, common].into_iter().flatten();
+        let ref_event = |path: &Path| renamed || !Self::is_lock(path);
+        if metadata().any(|path| {
+            path == Path::new("shallow")
+                || renamed && path == Path::new("shallow.lock")
+                || path.starts_with("refs/replace") && ref_event(path)
+        }) {
+            changes.merge(WatchChanges::all());
+        } else if git == Some(Path::new("HEAD"))
+            || renamed && git == Some(Path::new("HEAD.lock"))
+            || metadata().any(|path| {
+                path == Path::new("packed-refs")
+                    || renamed && path == Path::new("packed-refs.lock")
+                    || path.starts_with("reftable")
+            })
+        {
+            changes.invalidate_worktree();
+            changes.history = true;
+        } else if metadata()
+            .any(|path| Self::matches(path, &["info", "info/attributes", "info/exclude"]))
+        {
+            changes.invalidate_worktree();
+            changes.historical_diff = true;
+        } else if git == Some(Path::new("index")) || renamed && git == Some(Path::new("index.lock"))
+        {
+            changes.invalidate_worktree();
+        } else if metadata().any(|path| path.starts_with("refs") && ref_event(path))
+            || common == Some(Path::new("HEAD"))
+        {
+            changes.head_check = true;
+            changes.history = true;
+        } else if common.is_some_and(|path| path.starts_with("worktrees") && !Self::is_lock(path)) {
+            changes.history = true;
+        }
+    }
+
+    fn directory_replaced(kind: EventKind) -> bool {
+        matches!(
+            kind,
+            EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
+        )
+    }
+
+    fn is_git_entry(&self, path: impl AsRef<Path>) -> bool {
+        let path = path.as_ref();
+        path.strip_prefix(&self.root).ok() == Some(Path::new(".git"))
+    }
+
+    fn changes_repository(path: impl AsRef<Path>, kind: EventKind) -> bool {
+        let path = path.as_ref();
+        Self::matches(path, &["", "config", "config.worktree", "commondir", "gitdir"])
+            || matches!(kind, EventKind::Modify(ModifyKind::Name(_)))
+                && Self::matches(
+                    path,
+                    &["config.lock", "config.worktree.lock", "commondir.lock", "gitdir.lock"],
+                )
     }
 
     fn matches(path: impl AsRef<Path>, names: &[&str]) -> bool {

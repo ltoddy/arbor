@@ -57,7 +57,7 @@ impl SplitPane {
                 .context_menu(false)
                 .searchable(false)
                 .active_line_only_when_focused(true)
-                .default_value(document.text(side).to_owned());
+                .default_value(document.text(side));
             state.set_readonly(true, cx);
             state
         });

@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 
 use crate::i18n;
-use crate::workspace::diff::DiffView;
+use crate::workspace::diff::{DiffView, SIDES};
 
 impl DiffView {
     pub fn show_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -41,20 +41,37 @@ impl DiffView {
         if !self.search_open {
             return;
         }
-        let query = self.search_input.read(cx).value().to_string();
+        let query = self.search_input.read(cx).text().to_string();
         if query.is_empty() {
             return;
         }
         let Some(file) = self.state.read(cx).files().first().cloned() else {
             return;
         };
+        let split = self.split_entity().map(|split| split.read(cx).search_document());
         let revision = self.search_revision;
         let target_revision = self.revision;
         let search = cx.background_spawn(async move {
-            file.source_lines()
-                .filter(|(_, text)| text.contains(query.as_str()))
-                .map(|(position, _)| position.clone())
-                .collect::<Vec<_>>()
+            if let Some((document, path)) = split {
+                let mut matches = Vec::new();
+                for side in SIDES {
+                    matches.extend(
+                        document
+                            .text(side)
+                            .split_terminator('\n')
+                            .enumerate()
+                            .filter(|(_, text)| text.contains(query.as_str()))
+                            .map(|(ix, _)| DiffLinePosition::new(path.clone(), side, ix + 1)),
+                    );
+                }
+                matches.sort_by_key(|position| position.line());
+                matches
+            } else {
+                file.source_lines()
+                    .filter(|(_, text)| text.contains(query.as_str()))
+                    .map(|(position, _)| position)
+                    .collect()
+            }
         });
         self.search_task = Some(cx.spawn(async move |view, cx| {
             let matches = search.await;

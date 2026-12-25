@@ -1,21 +1,15 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use git2::{Delta, FileMode, Repository, Status, StatusOptions};
+use git2::{
+    Delta, DiffDelta, FileMode, Index, IndexEntryExtendedFlag, Repository, Status, StatusOptions,
+};
 
 use crate::i18n;
-use crate::repository::patch::PatchError;
 use crate::repository::patch_write::error::{GitOperationError, Result};
 
-pub fn validate_patch_for_write(raw: impl AsRef<str>) -> Result<()> {
+pub fn validate_patch_for_write(delta: &DiffDelta<'_>, raw: impl AsRef<str>) -> Result<()> {
     let raw = raw.as_ref();
-    let diff = git2::Diff::from_buffer(raw.as_bytes()).map_err(|source| {
-        GitOperationError::from(PatchError::git(i18n::validate_patch(), source))
-    })?;
-    if diff.deltas().len() != 1 {
-        return Err(GitOperationError::expected_one_file_patch());
-    }
-    let delta = diff.get_delta(0).ok_or_else(GitOperationError::missing_file_delta)?;
     if delta.flags().is_binary() {
         return Err(GitOperationError::binary_write_unsupported());
     }
@@ -41,7 +35,11 @@ pub fn validate_patch_for_write(raw: impl AsRef<str>) -> Result<()> {
 
 fn validate_relative_path(path: impl AsRef<Path>) -> Result<()> {
     let path = path.as_ref();
-    if path.as_os_str().is_empty() || path.as_os_str().as_encoded_bytes().ends_with(b"/") {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if bytes.contains(&0)
+        || bytes.split(|&byte| byte == b'/').any(|part| matches!(part, b"" | b"." | b".."))
+        || (cfg!(windows) && bytes.iter().any(|&byte| matches!(byte, b'\\' | b':')))
+    {
         return Err(GitOperationError::invalid_relative_path());
     }
     for component in path.components() {
@@ -62,17 +60,23 @@ pub fn repository_root(repository: &Repository) -> Result<PathBuf> {
 
 pub fn validate_target(
     repository: &Repository,
+    index: &Index,
     root: impl AsRef<Path>,
     path: impl AsRef<Path>,
-) -> Result<()> {
+) -> Result<bool> {
     let root = root.as_ref();
     let path = path.as_ref();
-    validate_target_path(repository, root, path)?;
-    validate_target_status(repository, path)
+    validate_target_path(repository, index, root, path)?;
+    if ordinary_tracked_file(repository, index, root, path)? {
+        return Ok(true);
+    }
+    validate_target_status(repository, path, false)?;
+    Ok(false)
 }
 
 fn validate_target_path(
     repository: &Repository,
+    index: &Index,
     root: impl AsRef<Path>,
     path: impl AsRef<Path>,
 ) -> Result<()> {
@@ -112,15 +116,12 @@ fn validate_target_path(
             },
         }
     }
-    let mut index = repository
-        .index()
-        .map_err(|source| GitOperationError::git(i18n::open_index(), root, source))?;
-    index.read(true).map_err(|source| GitOperationError::git(i18n::open_index(), root, source))?;
-    for entry in index.iter() {
-        let entry_path = Path::new(
-            std::str::from_utf8(&entry.path).map_err(GitOperationError::index_path_is_not_utf8)?,
-        );
-        if path.starts_with(entry_path) && matches!(entry.mode & 0o170000, 0o120000 | 0o160000) {
+    for ancestor in path.ancestors().take_while(|path| !path.as_os_str().is_empty()) {
+        if (0..=3).any(|stage| {
+            index
+                .get_path(ancestor, stage)
+                .is_some_and(|entry| matches!(entry.mode & 0o170000, 0o120000 | 0o160000))
+        }) {
             return Err(GitOperationError::unsupported_index_mode());
         }
     }
@@ -130,19 +131,85 @@ fn validate_target_path(
     Ok(())
 }
 
-fn validate_target_status(repository: &Repository, path: impl AsRef<Path>) -> Result<()> {
+fn ordinary_tracked_file(
+    repository: &Repository,
+    index: &Index,
+    root: impl AsRef<Path>,
+    path: impl AsRef<Path>,
+) -> Result<bool> {
+    let root = root.as_ref();
+    let path = path.as_ref();
+    let Some(entry) = index.get_path(path, 0) else { return Ok(false) };
+    if entry.path != path.as_os_str().as_encoded_bytes()
+        || !matches!(entry.mode, 0o100644 | 0o100755)
+        || IndexEntryExtendedFlag::from_bits_retain(entry.flags_extended).intersects(
+            IndexEntryExtendedFlag::INTENT_TO_ADD | IndexEntryExtendedFlag::SKIP_WORKTREE,
+        )
+        || !fs::symlink_metadata(root.join(path)).is_ok_and(|metadata| metadata.is_file())
+    {
+        return Ok(false);
+    }
+    let config = repository
+        .config()
+        .map_err(|source| GitOperationError::git(i18n::read_target_status(), path, source))?;
+    match config.get_bool("core.ignorecase") {
+        Ok(true) => return Ok(false),
+        Ok(false) => {},
+        Err(error) if error.code() == git2::ErrorCode::NotFound => {},
+        Err(source) => {
+            return Err(GitOperationError::git(i18n::read_target_status(), path, source));
+        },
+    }
+    validate_target_status(repository, path, true)
+}
+
+fn validate_target_status(
+    repository: &Repository,
+    path: impl AsRef<Path>,
+    scoped: bool,
+) -> Result<bool> {
     let path = path.as_ref();
     let mut options = StatusOptions::new();
     options
         .update_index(false)
         .include_untracked(true)
         .recurse_untracked_dirs(true)
-        .renames_head_to_index(true)
-        .renames_index_to_workdir(true);
+        .renames_head_to_index(!scoped)
+        .renames_index_to_workdir(!scoped);
+    if scoped {
+        options
+            .disable_pathspec_match(true)
+            .pathspec(path)
+            .map_err(|source| GitOperationError::git(i18n::read_target_status(), path, source))?;
+    }
     let statuses = repository
         .statuses(Some(&mut options))
         .map_err(|source| GitOperationError::git(i18n::read_target_status(), path, source))?;
+    let mut ordinary = false;
     for entry in statuses.iter() {
+        if scoped {
+            let mut deltas =
+                [entry.head_to_index(), entry.index_to_workdir()].into_iter().flatten().peekable();
+            if deltas.peek().is_none()
+                || !deltas.all(|delta| {
+                    delta.status() == Delta::Modified
+                        && delta.old_file().path() == Some(path)
+                        && delta.new_file().path() == Some(path)
+                        && matches!(
+                            delta.old_file().mode(),
+                            FileMode::Blob | FileMode::BlobExecutable
+                        )
+                        && delta.old_file().mode() == delta.new_file().mode()
+                })
+                || entry.status().intersects(
+                    Status::CONFLICTED | Status::INDEX_TYPECHANGE | Status::WT_TYPECHANGE,
+                )
+            {
+                return Ok(false);
+            }
+            ordinary = true;
+            continue;
+        }
         if [entry.head_to_index(), entry.index_to_workdir()].into_iter().flatten().any(|delta| {
             delta.old_file().path() == Some(path) || delta.new_file().path() == Some(path)
         }) {
@@ -157,5 +224,5 @@ fn validate_target_status(repository: &Repository, path: impl AsRef<Path>) -> Re
             }
         }
     }
-    Ok(())
+    Ok(ordinary)
 }

@@ -335,7 +335,7 @@ impl DiffView {
         &mut self,
         action: DiffAction,
         scope: ToolScope,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.writes_busy() || !self.scope_available(scope) {
@@ -378,9 +378,9 @@ impl DiffView {
         );
         self.tool_error = None;
         let task = cx.background_spawn(async move { request.execute() });
-        self.write_task = Some(cx.spawn(async move |view, cx| {
+        self.write_task = Some(cx.spawn_in(window, async move |view, cx| {
             let result = task.await;
-            let _ = view.update(cx, |this, cx| {
+            let _ = view.update_in(cx, |this, window, cx| {
                 this.write_task = None;
                 match result {
                     Ok(()) => {
@@ -388,13 +388,29 @@ impl DiffView {
                             this.pending_stage_destination = destination;
                         }
                         cx.emit(DiffChangeApplied::new(root, target.path, group, action));
-                        cx.notify();
+                    },
+                    Err(error) if error.needs_revalidation() => {
+                        if this.root == root && this.target.as_ref() == Some(&target) {
+                            this.pending_stage_destination = None;
+                        }
+                        window.push_notification(
+                            Notification::error(error.to_string()).autohide(false),
+                            cx,
+                        );
+                        cx.emit(DiffChangeApplied::needs_revalidation(
+                            root,
+                            target.path,
+                            group,
+                            action,
+                        ));
                     },
                     Err(error) => {
-                        this.tool_error = Some(error.to_string());
-                        cx.notify();
+                        if this.root == root && this.target.as_ref() == Some(&target) {
+                            this.tool_error = Some(error.to_string().into());
+                        }
                     },
                 }
+                cx.notify();
             });
         }));
         cx.notify();

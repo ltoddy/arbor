@@ -82,9 +82,14 @@ impl FileList {
     }
 
     pub fn file_position(&self, file: &FileChange) -> Option<(usize, usize)> {
-        let files = self.worktree()?.repository.changes();
-        let position = files.iter().position(|candidate| candidate == file)?;
-        Some((position, files.len()))
+        let files = self.worktree()?;
+        let section = change_section(file.group());
+        let index = self.index_for_path_in_section(file.path(), section)?;
+        if self.file(index) != Some(file) {
+            return None;
+        }
+        let offset = if section == 0 { 0 } else { files.staged_count };
+        Some((offset + index.row, files.repository.changes().len()))
     }
 
     pub fn index_at(&self, position: usize) -> IndexPath {
@@ -115,8 +120,8 @@ impl FileList {
     ) -> Option<IndexPath> {
         let path = path.as_ref();
         self.section(section)
-            .iter()
-            .position(|file| file.path() == path)
+            .binary_search_by(|file| file.path().cmp(path))
+            .ok()
             .map(|row| IndexPath::new(row).section(section))
     }
 

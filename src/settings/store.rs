@@ -205,11 +205,11 @@ impl StoreError {
         Self::Unavailable
     }
 
-    fn io(path: impl AsRef<Path>, source: io::Error) -> Self {
-        Self::Io { path: path.as_ref().to_owned(), source }
+    fn io(path: impl Into<PathBuf>, source: io::Error) -> Self {
+        Self::Io { path: path.into(), source }
     }
 
-    fn invalid(path: impl AsRef<Path>, source: serde_json::Error) -> Self {
-        Self::Invalid { path: path.as_ref().to_owned(), source }
+    fn invalid(path: impl Into<PathBuf>, source: serde_json::Error) -> Self {
+        Self::Invalid { path: path.into(), source }
     }
 }

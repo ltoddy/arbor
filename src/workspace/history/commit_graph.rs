@@ -13,33 +13,39 @@ use crate::theme;
 const LANE_WIDTH: f32 = 0.75;
 const MAX_GUTTER_WIDTH: f32 = 5.;
 
+#[derive(Default)]
 pub struct CommitGraph {
-    rows: Rc<[GraphRow]>,
-    lanes: usize,
+    rows: Vec<Rc<GraphRow>>,
+    active: ActiveLanes,
 }
 
 impl CommitGraph {
     pub fn new<'a>(commits: impl Iterator<Item = &'a CommitEntry> + Clone) -> Self {
         let visible_ids: HashSet<_> = commits.clone().map(CommitEntry::id).collect();
-        let mut active = ActiveLanes::default();
-        let mut lanes = 0;
-        let rows = commits
-            .map(|commit| {
-                let row = active.advance(commit, &visible_ids);
-                lanes = lanes.max(active.0.len());
-                row
-            })
-            .collect();
-        Self { rows, lanes }
+        let mut graph = Self::default();
+        graph.extend(commits, |id| visible_ids.contains(id));
+        graph
+    }
+
+    pub fn extend<'a>(
+        &mut self,
+        commits: impl Iterator<Item = &'a CommitEntry>,
+        includes: impl Fn(&Oid) -> bool,
+    ) {
+        self.rows.extend(commits.map(|commit| Rc::new(self.active.advance(commit, &includes))));
+    }
+
+    pub fn has_open_lanes(&self) -> bool {
+        self.active.0.iter().any(Option::is_some)
     }
 
     pub fn gutter(&self, ix: usize) -> impl IntoElement + use<> {
-        let rows = Rc::clone(&self.rows);
-        let lanes = self.lanes;
+        let row = self.rows.get(ix).cloned();
+        let lanes = self.active.0.len();
         canvas(
             |_, _, _| (),
             move |bounds, (), window, cx| {
-                if let Some(row) = rows.get(ix) {
+                if let Some(row) = &row {
                     row.paint(bounds, lanes, theme::commit_graph_colors(cx), window);
                 }
             },
@@ -55,14 +61,14 @@ impl CommitGraph {
 struct ActiveLanes(Vec<Option<Oid>>);
 
 impl ActiveLanes {
-    fn advance(&mut self, commit: &CommitEntry, visible: &HashSet<Oid>) -> GraphRow {
+    fn advance(&mut self, commit: &CommitEntry, includes: impl Fn(&Oid) -> bool) -> GraphRow {
         let incoming = self.lane(commit.id());
         let node = incoming.unwrap_or_else(|| self.free_lane());
         self.0[node] = None;
         let passing = self.0.iter().enumerate().filter_map(|(ix, id)| id.map(|_| ix)).collect();
         let mut parents = Vec::new();
         for (ix, &id) in commit.parents().iter().enumerate() {
-            if !visible.contains(&id) {
+            if !includes(&id) {
                 continue;
             }
             let lane = self.lane(id).unwrap_or_else(|| {

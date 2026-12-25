@@ -1,6 +1,12 @@
 gpui_kit::actions!(
     arbor,
-    [OpenRepository, RefreshChanges, ToggleChangesSidebar, ToggleHistoryPanel]
+    [
+        OpenRepository,
+        RefreshChanges,
+        RefreshWorkspaceLocale,
+        ToggleChangesSidebar,
+        ToggleHistoryPanel
+    ]
 );
 
 impl ToggleChangesSidebar {

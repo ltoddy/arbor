@@ -1,6 +1,9 @@
 mod commit_graph;
+mod messages;
+mod paging;
 mod rows;
 mod tabs;
+mod worktrees;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
@@ -12,15 +15,18 @@ use gpui_kit::base::{Tab, Tabs};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::list::{ListEvent, ListState};
 use gpui_kit::component::resizable::ResizableState;
-use gpui_kit::component::{ActiveTheme as _, IndexPath, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, IndexPath, Theme, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, div,
 };
 
+use self::paging::{CommitUpdate, Paging};
 use self::rows::{DockList, RefKey, Row, Rows, new_list, select_index};
-use self::tabs::render_worktrees;
-use crate::repository::{CommitDetails, CommitEntry, CommitFile, History, RefEntry, Worktree};
+use self::worktrees::Worktrees;
+use crate::repository::{
+    CommitDetails, CommitEntry, CommitFile, History, LineStats, RefEntry, Worktree,
+};
 use crate::workspace::file_list::{FileList, file_list_note};
 use crate::{i18n, theme};
 
@@ -32,7 +38,8 @@ pub enum HistoryEvent {
 
 impl HistoryEvent {
     fn open_worktree(path: impl Into<PathBuf>) -> Self {
-        Self::OpenWorktree(path.into())
+        let path = path.into();
+        Self::OpenWorktree(path)
     }
 
     fn open_diff(id: Oid, file: CommitFile) -> Self {
@@ -45,7 +52,10 @@ enum Details {
     #[default]
     Idle,
     Loading,
-    Ready(Rc<CommitDetails>),
+    Ready {
+        details: Rc<CommitDetails>,
+        line_totals: Option<LineStats>,
+    },
     Failed(String),
 }
 
@@ -55,7 +65,7 @@ impl Details {
     }
 
     fn ready(details: Rc<CommitDetails>) -> Self {
-        Self::Ready(details)
+        Self::Ready { details, line_totals: None }
     }
 
     fn failed(error: &impl Display) -> Self {
@@ -63,13 +73,33 @@ impl Details {
     }
 }
 
+struct DetailTask {
+    _task: Task<()>,
+    published: async_channel::Receiver<CommitDetails>,
+}
+
+impl DetailTask {
+    fn new(task: Task<()>, published: async_channel::Receiver<CommitDetails>) -> Self {
+        Self { _task: task, published }
+    }
+}
+
+impl Drop for DetailTask {
+    fn drop(&mut self) {
+        self.published.close();
+    }
+}
+
 pub struct HistoryView {
     tab: usize,
+    locale: i18n::Language,
     log_split: Entity<ResizableState>,
     details_split: Entity<ResizableState>,
     root: Option<PathBuf>,
     history: Option<History>,
-    history_error: Option<String>,
+    history_refs: Option<Vec<RefEntry>>,
+    history_commits: Vec<CommitEntry>,
+    paging: Paging,
     selected_ref: Option<RefKey>,
     selected_commit: Option<Oid>,
     details: Details,
@@ -78,11 +108,11 @@ pub struct HistoryView {
     refs: Rows<Option<RefKey>>,
     commits: Rows<Oid>,
     files: Entity<ListState<FileList>>,
-    worktrees: Rows<PathBuf>,
+    worktrees: Worktrees,
     history_generation: u64,
     detail_generation: u64,
     history_task: Option<Task<()>>,
-    detail_task: Option<Task<()>>,
+    detail_task: Option<DetailTask>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -98,6 +128,7 @@ impl HistoryView {
         let files = FileList::state(window, cx);
         let worktrees: Rows<PathBuf> = new_list(i18n::no_worktrees(), window, cx);
         let subscriptions = vec![
+            cx.observe_global_in::<Theme>(window, Self::refresh_locale),
             cx.subscribe_in(&ref_filter, window, |this, _, event, window, cx| match event {
                 InputEvent::Change => this.filter_refs(window, cx),
                 InputEvent::PressEnter { .. } => {
@@ -113,7 +144,7 @@ impl HistoryView {
                 _ => {},
             }),
             cx.subscribe_in(&refs, window, |this, list, event, window, cx| {
-                if this.history.is_none() {
+                if this.history_refs.is_none() {
                     return;
                 }
                 let selection = match *event {
@@ -132,7 +163,7 @@ impl HistoryView {
                 }
             }),
             cx.subscribe_in(&commits, window, |this, list, event, window, cx| {
-                if this.history.is_none() {
+                if this.history_refs.is_none() {
                     return;
                 }
                 let id = match *event {
@@ -153,9 +184,6 @@ impl HistoryView {
                 }
             }),
             cx.subscribe(&worktrees, |this, _, event, cx| {
-                if this.history.is_none() {
-                    return;
-                }
                 if let ListEvent::Confirm(ix) = *event {
                     this.open_worktree(Some(ix), cx);
                 }
@@ -164,11 +192,14 @@ impl HistoryView {
         ];
         Self {
             tab: 0,
+            locale: i18n::Language::current(),
             log_split: cx.new(|_| ResizableState::default()),
             details_split: cx.new(|_| ResizableState::default()),
             root: None,
             history: None,
-            history_error: None,
+            history_refs: None,
+            history_commits: Vec::new(),
+            paging: Paging::default(),
             selected_ref: None,
             selected_commit: None,
             details: Details::default(),
@@ -177,7 +208,7 @@ impl HistoryView {
             refs,
             commits,
             files,
-            worktrees,
+            worktrees: Worktrees::new(worktrees),
             history_generation: 0,
             detail_generation: 0,
             history_task: None,
@@ -188,71 +219,80 @@ impl HistoryView {
 
     pub fn load(&mut self, root: impl Into<PathBuf>, window: &Window, cx: &mut Context<Self>) {
         let root = root.into();
-        if self.root.as_ref() != Some(&root) {
+        let changed = self.root.as_ref() != Some(&root);
+        if changed {
             self.root = Some(root.clone());
-            self.history = None;
+            self.history_refs = None;
+            self.history_commits.clear();
             self.selected_ref = None;
             self.reset_details(None);
         }
-        self.history_error = None;
-        self.history_generation += 1;
-        let generation = self.history_generation;
-        let read = cx.background_spawn(async move { Worktree::discover(&root)?.history() });
-        self.history_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = read.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if this.history_generation != generation {
-                    return;
-                }
-                this.history_task = None;
-                match result {
-                    Ok(history) => this.install_history(history, window, cx),
-                    Err(error) => this.history_error = Some(error.to_string()),
-                }
-                cx.notify();
-            });
-        }));
-        cx.notify();
+        self.worktrees.invalidate(changed);
+        self.start_history(root, window, cx);
+        self.load_worktrees(window, cx);
     }
 
-    fn install_history(&mut self, history: History, window: &mut Window, cx: &mut Context<Self>) {
-        let same_root = self.history.is_some();
-        if !same_root {
-            self.ref_filter.update(cx, |input, cx| input.set_value("", window, cx));
-            self.commit_search.update(cx, |input, cx| input.set_value("", window, cx));
+    pub fn refresh_locale(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let locale = i18n::Language::current();
+        if self.locale == locale {
+            return;
         }
-        if self
-            .selected_ref
-            .as_ref()
-            .is_some_and(|key| !history.refs().iter().any(|entry| key.matches(entry)))
-        {
-            self.selected_ref = None;
-        }
-        let all_refs = SharedString::new_static(i18n::all_refs());
-        let refs = std::iter::once(Row::new("all-refs", None, all_refs))
-            .chain(history.refs().iter().map(Row::reference));
-        let worktrees = history.worktrees().iter().map(Row::worktree);
-        self.refs.update(cx, |list, _| {
-            *list.delegate_mut() = DockList::new(refs, i18n::no_matching_refs())
+        self.locale = locale;
+        self.ref_filter
+            .update(cx, |input, cx| input.set_placeholder(i18n::filter_refs(), window, cx));
+        self.commit_search.update(cx, |input, cx| {
+            input.set_placeholder(i18n::search_commits(), window, cx);
         });
-        self.commits.update(cx, |list, _| *list.delegate_mut() = DockList::commits(&history));
-        self.worktrees.update(cx, |list, cx| {
-            let previous = if same_root {
-                list.selected_index().and_then(|ix| list.delegate().row(ix)).map(Row::value)
-            } else {
-                None
+        if let Some(refs) = &self.history_refs {
+            let query = self.ref_filter.read(cx).value().trim().to_lowercase();
+            self.refs.update(cx, |list, cx| {
+                let rows = std::iter::once(Row::new("all-refs", None, i18n::all_refs()))
+                    .chain(refs.iter().map(Row::reference));
+                let mut delegate = DockList::new(rows, i18n::no_matching_refs());
+                delegate.filter(|row| row.matches_query(query.as_str()), i18n::no_matching_refs());
+                let selected = delegate.index_of(&self.selected_ref);
+                *list.delegate_mut() = delegate;
+                list.set_selected_index(selected, window, cx);
+                cx.notify();
+            });
+            let searched = !self.commit_search.read(cx).value().trim().is_empty();
+            let scoped = self.selected_ref.is_some();
+            let exhausted = matches!(self.paging, Paging::Exhausted);
+            let empty = match (exhausted, searched, scoped) {
+                (true, false, false) => i18n::no_commits_yet(),
+                (true, _, _) => i18n::no_matching_commits(),
+                (false, false, true) => i18n::no_loaded_commits(),
+                _ => messages::no_loaded_matches(),
             };
-            let delegate = DockList::new(worktrees, i18n::no_worktrees());
-            let ix = previous
-                .and_then(|path| delegate.index_of(path))
-                .or_else(|| self.root.as_deref().and_then(|path| delegate.index_of(path)))
-                .or_else(|| delegate.first_index());
-            *list.delegate_mut() = delegate;
-            select_index(list, ix, window, cx);
+            self.commits.update(cx, |list, _| {
+                let mut delegate = DockList::new([], empty);
+                delegate.append_commits(&self.history_commits, refs);
+                if exhausted {
+                    delegate.finish_graph(&self.history_commits);
+                }
+                if searched || scoped {
+                    let old = list.delegate();
+                    let visible: HashSet<_> = (0..old.visible_count())
+                        .filter_map(|ix| old.row(IndexPath::new(ix)).map(|row| *row.value()))
+                        .collect();
+                    delegate.filter_commits(
+                        &self.history_commits,
+                        |row| visible.contains(row.value()),
+                        empty,
+                    );
+                } else {
+                    delegate.show_all_commits(empty);
+                }
+                *list.delegate_mut() = delegate;
+            });
+            self.sync_prefetch(cx);
+        }
+        self.worktrees.rows().update(cx, |list, cx| {
+            list.delegate_mut().filter(|_| true, i18n::no_worktrees());
+            cx.notify();
         });
-        self.history = Some(history);
-        self.filter_refs(window, cx);
-        self.filter_commits(window, cx);
+        self.files.update(cx, |_, cx| cx.notify());
+        cx.notify();
     }
 
     fn filter_refs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -266,40 +306,7 @@ impl HistoryView {
     }
 
     fn filter_commits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(history) = &self.history else { return };
-        let query = self.commit_search.read(cx).value().trim().to_lowercase();
-        let tip = self.selected_ref.as_ref().and_then(|key| {
-            history.refs().iter().find(|entry| key.matches(entry)).map(RefEntry::id)
-        });
-        let reachable = tip.map(|id| ancestors(history.commits(), id));
-        let empty = if !query.is_empty() {
-            i18n::no_matching_commits()
-        } else if tip.is_some() {
-            i18n::no_loaded_commits()
-        } else {
-            i18n::no_commits_yet()
-        };
-        let selected = self.commits.update(cx, |list, cx| {
-            let delegate = list.delegate_mut();
-            delegate.filter_commits(
-                history.commits(),
-                |row| {
-                    reachable.as_ref().is_none_or(|ids| ids.contains(row.value()))
-                        && row.matches_query(&query)
-                },
-                empty,
-            );
-            let ix = self
-                .selected_commit
-                .and_then(|id| delegate.index_of(&id))
-                .or_else(|| tip.and_then(|id| delegate.index_of(&id)))
-                .or_else(|| delegate.first_index());
-            let id = ix.and_then(|ix| delegate.row(ix)).map(|row| *row.value());
-            select_index(list, ix, window, cx);
-            id
-        });
-        self.select_commit(selected, window, cx);
-        cx.notify();
+        self.update_commits(CommitUpdate::Filter, window, cx);
     }
 
     fn reset_details(&mut self, id: Option<Oid>) {
@@ -321,36 +328,61 @@ impl HistoryView {
         if let (Some(id), Some(root)) = (id, self.root.clone()) {
             self.details = Details::loading();
             let generation = self.detail_generation;
-            let read =
-                cx.background_spawn(async move { Worktree::discover(&root)?.commit_details(id) });
-            self.detail_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let (publish, published) = async_channel::bounded(1);
+            let read = cx.background_spawn(async move {
+                Worktree::open(root)?.commit_details_with_line_totals_until(
+                    id,
+                    |details| {
+                        let _ = publish.try_send(details);
+                    },
+                    || publish.is_closed(),
+                )
+            });
+            let task_receiver = published.clone();
+            let task = cx.spawn_in(window, async move |this, cx| {
+                if let Ok(details) = task_receiver.recv().await {
+                    let installed = this.update_in(cx, |this, _, cx| {
+                        if this.detail_generation != generation {
+                            return false;
+                        }
+                        let details = Rc::new(details);
+                        this.files.update(cx, |list, cx| {
+                            *list.delegate_mut() = FileList::from_commit(Rc::clone(&details));
+                            cx.notify();
+                        });
+                        this.details = Details::ready(details);
+                        cx.notify();
+                        true
+                    });
+                    if !matches!(installed, Ok(true)) {
+                        task_receiver.close();
+                        return;
+                    }
+                }
                 let result = read.await;
                 let _ = this.update_in(cx, |this, _, cx| {
                     if this.detail_generation != generation {
                         return;
                     }
                     this.detail_task = None;
-                    this.details = match result {
-                        Ok(details) => {
-                            let details = Rc::new(details);
-                            this.files.update(cx, |list, cx| {
-                                *list.delegate_mut() = FileList::from_commit(Rc::clone(&details));
-                                cx.notify();
-                            });
-                            Details::ready(details)
+                    match (&mut this.details, result) {
+                        (Details::Ready { line_totals, .. }, Ok(Some(totals))) => {
+                            *line_totals = Some(totals)
                         },
-                        Err(error) => Details::failed(&error),
-                    };
+                        (Details::Loading, Err(error)) => this.details = Details::failed(&error),
+                        _ => return,
+                    }
                     cx.notify();
                 });
-            }));
+            });
+            self.detail_task = Some(DetailTask::new(task, published));
         }
         cx.notify();
     }
 
     fn selected_details(&self, id: Oid) -> Option<&CommitDetails> {
         match &self.details {
-            Details::Ready(details) if self.selected_commit == Some(id) => Some(details),
+            Details::Ready { details, .. } if self.selected_commit == Some(id) => Some(details),
             _ => None,
         }
     }
@@ -396,7 +428,7 @@ impl HistoryView {
         let focus = colors.ring;
         Tab::new(id)
             .selected(selected)
-            .accessibility_label(label)
+            .accessibility_label(SharedString::new_static(label))
             .flex_shrink_0()
             .h_6()
             .px_3()
@@ -410,15 +442,19 @@ impl HistoryView {
             .hover(move |style| if selected { style } else { style.bg(hover) })
             .focus_visible(move |style| style.border_color(focus))
             .child(label)
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 this.tab = ix;
+                this.load_worktrees(window, cx);
+                this.sync_prefetch(cx);
                 cx.notify();
             }))
     }
 
     fn worktree_at<'app>(&self, ix: Option<IndexPath>, cx: &'app App) -> Option<&'app Path> {
-        self.history.as_ref()?;
-        let list = self.worktrees.read(cx);
+        if !self.worktrees.has_entries() {
+            return None;
+        }
+        let list = self.worktrees.rows().read(cx);
         let ix = ix.or_else(|| list.selected_index())?;
         list.delegate().row(ix).map(|row| row.value().as_path())
     }
@@ -433,18 +469,16 @@ impl HistoryView {
 
 impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = if self.history.is_some() {
-            if self.tab == 0 {
-                self.render_log(window, cx)
-            } else {
-                render_worktrees(self, window, cx)
-            }
-        } else if self.history_task.is_some() {
-            file_list_note(SharedString::new_static(i18n::reading_history()), cx)
-        } else if self.history_error.is_some() {
-            div()
-        } else {
+        let body = if self.root.is_none() {
             file_list_note(SharedString::new_static(i18n::open_history_hint()), cx)
+        } else if self.tab == 1 {
+            self.render_worktrees(window, cx)
+        } else if self.history_refs.is_some() {
+            self.render_log(window, cx)
+        } else if matches!(self.paging, Paging::Refreshing) {
+            file_list_note(SharedString::new_static(i18n::reading_history()), cx)
+        } else {
+            self.render_paging(cx)
         };
         v_flex()
             .id("history-dock")
@@ -472,16 +506,18 @@ impl Render for HistoryView {
                                 cx,
                             )),
                     )
-                    .children((self.history.is_some() && self.history_task.is_some()).then(|| {
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(i18n::refreshing())
-                    })),
+                    .children(
+                        (self.tab == 0
+                            && self.history_refs.is_some()
+                            && matches!(self.paging, Paging::Refreshing))
+                        .then(|| {
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(i18n::refreshing())
+                        }),
+                    ),
             )
-            .children(self.history_error.as_ref().map(|error| {
-                file_list_note(i18n::couldnt_read_history(error), cx).text_color(cx.theme().danger)
-            }))
             .child(body)
     }
 }

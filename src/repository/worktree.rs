@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use git2::{
@@ -14,7 +13,7 @@ mod image_diff;
 mod snapshot;
 mod watcher;
 
-pub use self::diff_bundle::{DISPLAY_CONTEXT_LINES, DiffBundle, FileDiff};
+pub use self::diff_bundle::{DISPLAY_CONTEXT_LINES, DiffBundle, DiffExtent, FileDiff, FullDiff};
 pub use self::history::{CommitDetails, CommitEntry, CommitFile, History, RefEntry, WorktreeEntry};
 pub use self::image_diff::{ImageDiff, ImageSide};
 pub use self::snapshot::{ChangeGroup, FileChange, RepositorySnapshot};
@@ -28,7 +27,8 @@ pub struct Worktree {
 }
 
 impl Worktree {
-    fn new(repository: Repository, root: PathBuf) -> Self {
+    fn new(repository: Repository, root: impl Into<PathBuf>) -> Self {
+        let root = root.into();
         Self { repository, root }
     }
 
@@ -61,6 +61,15 @@ impl Worktree {
             Repository::open_ext(&root, RepositoryOpenFlags::NO_SEARCH, [] as [&Path; 0]).map_err(
                 |source| RepositoryError::git("open repository", std::mem::take(&mut root), source),
             )?;
+        let workdir = repository.workdir().ok_or_else(|| RepositoryError::no_worktree(&root))?;
+        if workdir
+            .canonicalize()
+            .ok()
+            .zip(root.canonicalize().ok())
+            .is_none_or(|(actual, requested)| actual != requested)
+        {
+            return Err(RepositoryError::NotRepository(root));
+        }
         Ok(Self::new(repository, root))
     }
 }
@@ -155,6 +164,10 @@ impl LineStats {
     pub fn deletions(self) -> usize {
         self.deletions
     }
+
+    fn plus(self, other: Self) -> Self {
+        Self::new(self.additions + other.additions, self.deletions + other.deletions)
+    }
 }
 
 pub fn status_letter(status: Delta) -> &'static str {
@@ -173,23 +186,41 @@ pub fn status_letter(status: Delta) -> &'static str {
     }
 }
 
-fn collect_diff_stats(diff: &Diff<'_>) -> HashMap<PathBuf, LineStats> {
-    let mut stats = HashMap::new();
-    for (index, delta) in diff.deltas().enumerate() {
-        let Some(path) = delta_path(&delta) else {
-            continue;
-        };
-        if let Some(lines) = patch_line_stats(diff, index) {
-            stats.insert(path.to_path_buf(), lines);
+impl Worktree {
+    fn diff_line_totals(
+        &self,
+        diffs: &[&Diff<'_>],
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Option<LineStats>, RepositoryError> {
+        let deltas = diffs.iter().flat_map(|&diff| {
+            diff.deltas().enumerate().map(move |(index, delta)| (diff, index, delta))
+        });
+        let mut totals = LineStats::default();
+        for (diff, index, delta) in deltas {
+            if cancelled() {
+                return Ok(None);
+            }
+            let error_path = || {
+                delta_path(&delta).map_or_else(|| self.root.clone(), |path| self.root.join(path))
+            };
+            match delta.status() {
+                Delta::Conflicted => return Err(RepositoryError::conflict(error_path())),
+                Delta::Unreadable => return Err(RepositoryError::unreadable(error_path())),
+                Delta::Unmodified | Delta::Ignored => continue,
+                _ => {},
+            }
+            let patch = Patch::from_diff(diff, index).map_err(|source| {
+                RepositoryError::git("count changed lines", error_path(), source)
+            })?;
+            if let Some(patch) = patch {
+                let (_, additions, deletions) = patch.line_stats().map_err(|source| {
+                    RepositoryError::git("count changed lines", error_path(), source)
+                })?;
+                totals = totals.plus(LineStats::new(additions, deletions));
+            }
         }
+        Ok((!cancelled()).then_some(totals))
     }
-    stats
-}
-
-fn patch_line_stats(diff: &Diff<'_>, index: usize) -> Option<LineStats> {
-    let patch = Patch::from_diff(diff, index).ok().flatten()?;
-    let (_, additions, deletions) = patch.line_stats().ok()?;
-    Some(LineStats::new(additions, deletions))
 }
 
 #[derive(Debug, Error)]
@@ -225,34 +256,41 @@ pub enum RepositoryError {
 
 impl RepositoryError {
     fn discovery(path: impl Into<PathBuf>, source: git2::Error) -> Self {
+        let path = path.into();
         if source.code() == ErrorCode::NotFound {
-            Self::NotRepository(path.into())
+            Self::NotRepository(path)
         } else {
             Self::git("discover repository", path, source)
         }
     }
 
     fn absolute(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
-        Self::Absolute { path: path.into(), source }
+        let path = path.into();
+        Self::Absolute { path, source }
     }
 
     fn git(action: &'static str, path: impl Into<PathBuf>, source: git2::Error) -> Self {
-        Self::Git { action, path: path.into(), source }
+        let path = path.into();
+        Self::Git { action, path, source }
     }
 
     fn no_worktree(path: impl Into<PathBuf>) -> Self {
-        Self::NoWorktree(path.into())
+        let path = path.into();
+        Self::NoWorktree(path)
     }
 
     fn conflict(path: impl Into<PathBuf>) -> Self {
-        Self::Conflict(path.into())
+        let path = path.into();
+        Self::Conflict(path)
     }
 
     fn unreadable(path: impl Into<PathBuf>) -> Self {
-        Self::Unreadable(path.into())
+        let path = path.into();
+        Self::Unreadable(path)
     }
 
     fn patch(path: impl Into<PathBuf>, source: DiffParseError) -> Self {
-        Self::Patch { path: path.into(), source }
+        let path = path.into();
+        Self::Patch { path, source }
     }
 }

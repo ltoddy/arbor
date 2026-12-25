@@ -9,7 +9,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Task, Window, div, rems,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, div, rems,
 };
 
 use crate::repository::{ChangeGroup, CommitMode, GitWorktree, RepositorySnapshot, Upstream};
@@ -18,6 +18,7 @@ use crate::{i18n, theme};
 pub enum CommitPanelEvent {
     BusyChanged,
     Finished,
+    PushFinished,
 }
 
 #[derive(Clone)]
@@ -48,8 +49,9 @@ pub struct CommitPanel {
     blocked: bool,
     message: Entity<TextareaState>,
     mode: CommitMode,
-    error: Option<String>,
+    error: Option<SharedString>,
     task: Option<Task<()>>,
+    pushing: bool,
     _message_subscription: Subscription,
 }
 
@@ -67,6 +69,7 @@ impl CommitPanel {
             mode: CommitMode::Create,
             error: None,
             task: None,
+            pushing: false,
             _message_subscription: message_subscription,
         }
     }
@@ -98,13 +101,17 @@ impl CommitPanel {
         }
     }
 
-    pub fn show_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+    pub fn show_error(&mut self, error: Option<SharedString>, cx: &mut Context<Self>) {
         self.error = error;
         cx.notify();
     }
 
     pub fn is_busy(&self) -> bool {
         self.task.is_some()
+    }
+
+    pub fn is_write_busy(&self) -> bool {
+        self.is_busy() && !self.pushing
     }
 
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -133,7 +140,7 @@ impl CommitPanel {
                 CommitMode::Create => self.has_staged_changes(),
                 CommitMode::Amend => self.has_commit(),
             }
-            && !self.message.read(cx).value().trim().is_empty()
+            && self.message.read(cx).text().chars().any(|ch| !ch.is_whitespace())
     }
 
     fn request_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -163,7 +170,7 @@ impl CommitPanel {
                         window,
                         cx,
                     ),
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.error = Some(error.to_string().into()),
                 }
                 cx.emit(CommitPanelEvent::BusyChanged);
                 cx.notify();
@@ -229,30 +236,49 @@ impl CommitPanel {
             return;
         }
         let root = repository.root().to_owned();
-        let message = self.message.read(cx).value();
+        let expected = repository.commit_state();
+        let message = self.message.read(cx).text().to_string();
         let intent = intent.clone();
         let command = cx.background_spawn(async move {
             let git = GitWorktree::open(root)?;
             match intent {
-                CommitIntent::Commit(mode) => git.commit(message, mode).map(|()| None),
-                CommitIntent::CommitAndPush(target) => git.commit_and_push(message, &target),
+                CommitIntent::Commit(mode) => git.commit(message, mode, &expected).map(|()| None),
+                CommitIntent::CommitAndPush(target) => git
+                    .commit_for_push(message, &target, &expected)
+                    .map(|pending| Some((git, pending))),
             }
         });
         self.error = None;
+        let root = repository.root().to_owned();
         self.task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = command.await;
+            let pushing = matches!(result, Ok(Some(_)));
             let _ = this.update_in(cx, |this, window, cx| {
-                this.task = None;
-                match result {
-                    Ok(push_error) => {
-                        this.reset(window, cx);
-                        this.error = push_error.map(i18n::commit_push_failed);
-                    },
-                    Err(error) => this.error = Some(error.to_string()),
+                this.pushing = pushing;
+                if !pushing {
+                    this.task = None;
+                }
+                match &result {
+                    Ok(_) => this.reset(window, cx),
+                    Err(error) => this.error = Some(error.to_string().into()),
                 }
                 cx.emit(CommitPanelEvent::Finished);
                 cx.notify();
             });
+            if let Ok(Some((git, pending))) = result {
+                let push = cx.background_spawn(async move { git.push_committed(pending) }).await;
+                let _ = this.update_in(cx, |this, _, cx| {
+                    this.task = None;
+                    this.pushing = false;
+                    if this.repository.as_ref().is_some_and(|repo| repo.root() == root)
+                        && let Err(error) = push
+                    {
+                        this.error = Some(i18n::commit_push_failed(error).into());
+                    }
+                    cx.emit(CommitPanelEvent::PushFinished);
+                    cx.notify();
+                });
+            }
         }));
         cx.emit(CommitPanelEvent::BusyChanged);
         cx.notify();
@@ -340,6 +366,7 @@ impl Render for CommitPanel {
                         Button::new("commit-and-push")
                             .small()
                             .label(i18n::commit_and_push_ellipsis())
+                            .loading(self.pushing)
                             .disabled(!ready || amend)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.request_commit_and_push(window, cx)

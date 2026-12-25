@@ -7,14 +7,15 @@ use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, IndexPath, h_flex, v_flex};
 use gpui_kit::{
-    App, AppContext as _, Context, Div, Entity, Focusable as _, InteractiveElement as _,
+    AnyView, App, AppContext as _, Context, Div, Entity, Focusable as _, InteractiveElement as _,
     IntoElement, ParentElement as _, ScrollStrategy, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, div, relative, rems,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, relative, rems,
 };
 
 use crate::i18n;
-use crate::repository::{CommitEntry, History, RefEntry, WorktreeEntry};
+use crate::repository::{CommitEntry, RefEntry, WorktreeEntry};
 use crate::workspace::file_list::{compact_row, file_list_note};
+use crate::workspace::history::HistoryView;
 use crate::workspace::history::commit_graph::CommitGraph;
 use crate::workspace::labels;
 
@@ -23,17 +24,32 @@ pub struct DockList<T> {
     visible: Vec<usize>,
     empty: &'static str,
     graph: Option<CommitGraph>,
+    all_graph: CommitGraph,
+    show_all: bool,
+    prefetch: Option<(WeakEntity<HistoryView>, u64)>,
 }
 
 impl<T> DockList<T> {
     pub fn new(rows: impl IntoIterator<Item = Row<T>>, empty: &'static str) -> Self {
         let rows: Vec<_> = rows.into_iter().collect();
         let visible = (0..rows.len()).collect();
-        Self { rows, visible, empty, graph: None }
+        Self {
+            rows,
+            visible,
+            empty,
+            graph: None,
+            all_graph: CommitGraph::default(),
+            show_all: false,
+            prefetch: None,
+        }
     }
 
     pub fn row(&self, ix: IndexPath) -> Option<&Row<T>> {
         self.visible.get(ix.row).and_then(|ix| self.rows.get(*ix))
+    }
+
+    pub fn visible_count(&self) -> usize {
+        self.visible.len()
     }
 
     pub fn first_index(&self) -> Option<IndexPath> {
@@ -60,19 +76,39 @@ impl<T> DockList<T> {
 }
 
 impl DockList<Oid> {
-    pub fn commits(history: &History) -> Self {
+    pub fn append_commits(&mut self, entries: &[CommitEntry], refs: &[RefEntry]) {
+        self.all_graph.extend(entries.iter(), |_| true);
         let mut names = HashMap::<_, Vec<_>>::new();
-        for reference in history.refs() {
+        for reference in refs {
             names.entry(reference.id()).or_default().push(reference.name());
         }
-        let rows = history.commits().iter().map(|entry| {
+        self.rows.extend(entries.iter().map(|entry| {
             let row = Row::commit(entry);
             match names.get(&entry.id()) {
                 Some(names) => row.with_refs(names),
                 None => row,
             }
-        });
-        Self::new(rows, i18n::no_commits_yet())
+        }));
+    }
+
+    pub fn set_prefetch(&mut self, prefetch: Option<(WeakEntity<HistoryView>, u64)>) {
+        self.prefetch = prefetch;
+    }
+
+    pub fn finish_graph(&mut self, commits: &[CommitEntry]) {
+        if self.all_graph.has_open_lanes() {
+            self.all_graph = CommitGraph::new(commits.iter());
+        }
+    }
+
+    pub fn show_all_commits(&mut self, empty: &'static str) {
+        if !self.show_all {
+            self.visible.clear();
+        }
+        self.visible.extend(self.visible.len()..self.rows.len());
+        self.show_all = true;
+        self.graph = None;
+        self.empty = empty;
     }
 
     pub fn filter_commits(
@@ -81,6 +117,7 @@ impl DockList<Oid> {
         matches: impl FnMut(&Row<Oid>) -> bool,
         empty: &'static str,
     ) {
+        self.show_all = false;
         self.filter(matches, empty);
         let visible_commits = self.visible.iter().map(|&ix| &commits[ix]);
         self.graph = Some(CommitGraph::new(visible_commits));
@@ -103,23 +140,20 @@ impl<T: 'static> ListDelegate for DockList<T> {
         let row = self.row(ix)?;
         let muted = cx.theme().muted_foreground;
         if let Some(commit) = &row.commit {
-            let tooltip = commit.tooltip(row.title.as_str(), row.key.as_str());
+            let tooltip = commit.tooltip(row.title.clone(), row.key.clone());
+            let graph = if self.show_all { Some(&self.all_graph) } else { self.graph.as_ref() };
             return Some(
                 compact_row(row.key.clone(), |content| {
                     content
                         .h_6()
                         .gap_1()
-                        .children(self.graph.as_ref().map(|graph| graph.gutter(ix.row)))
+                        .children(graph.map(|graph| graph.gutter(ix.row)))
                         .child(
                             h_flex()
                                 .flex_1()
                                 .min_w_0()
                                 .gap_1()
-                                .child(row.title_element().min_w_0().tooltip(move |window, cx| {
-                                    Tooltip::new(tooltip.clone())
-                                        .max_w(window.rem_size() * 42.)
-                                        .build(window, cx)
-                                }))
+                                .child(row.title_element().min_w_0().tooltip(tooltip))
                                 .children(commit.refs_element(cx)),
                         )
                         .child(
@@ -148,15 +182,16 @@ impl<T: 'static> ListDelegate for DockList<T> {
             );
         }
 
-        let tooltip = row.accessibility_label();
+        let title_text = row.title.clone();
+        let subtitle = row.subtitle.clone();
+        let trailing = row.trailing.clone();
         let title = v_flex()
             .flex_1()
             .min_w_0()
-            .child(
-                row.title_element()
-                    .text_ellipsis_start()
-                    .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx)),
-            )
+            .child(row.title_element().text_ellipsis_start().tooltip(move |window, cx| {
+                let parts = [subtitle.as_ref(), trailing.as_ref()].into_iter().flatten();
+                Tooltip::new(row_label(title_text.clone(), parts)).build(window, cx)
+            }))
             .children(row.subtitle.clone().map(|subtitle| {
                 div().min_w_0().truncate().text_xs().text_color(muted).child(subtitle)
             }));
@@ -167,6 +202,17 @@ impl<T: 'static> ListDelegate for DockList<T> {
                 }),
             )
         }))
+    }
+
+    fn has_more(&self, _: &App) -> bool {
+        self.prefetch.is_some()
+    }
+
+    fn load_more(&mut self, window: &mut Window, cx: &mut Context<ListState<Self>>) {
+        let Some((owner, generation)) = self.prefetch.take() else { return };
+        window.defer(cx, move |window, cx| {
+            let _ = owner.update(cx, |view, cx| view.prefetch(generation, window, cx));
+        });
     }
 
     fn item_accessibility_label(&self, ix: IndexPath, _: &App) -> Option<SharedString> {
@@ -288,17 +334,29 @@ impl<T> Row<T> {
     }
 
     fn accessibility_label(&self) -> SharedString {
-        let mut label = self.title.to_string();
         let commit = self.commit.iter().flat_map(|commit| {
             [&commit.author, &commit.date].into_iter().chain(commit.refs.iter())
         });
         let secondary = [self.subtitle.as_ref(), self.trailing.as_ref()].into_iter().flatten();
-        for part in commit.chain(secondary) {
-            label.push_str(", ");
-            label.push_str(part);
-        }
-        label.into()
+        row_label(self.title.clone(), commit.chain(secondary))
     }
+}
+
+fn row_label<'a>(
+    title: SharedString,
+    parts: impl Iterator<Item = &'a SharedString> + Clone,
+) -> SharedString {
+    let suffix_len: usize = parts.clone().map(|part| 2 + part.len()).sum();
+    if suffix_len == 0 {
+        return title;
+    }
+    let mut label = String::with_capacity(title.len() + suffix_len);
+    label.push_str(&title);
+    for part in parts {
+        label.push_str(", ");
+        label.push_str(part);
+    }
+    label.into()
 }
 
 struct CommitMetadata {
@@ -341,16 +399,24 @@ impl CommitMetadata {
         )
     }
 
-    fn tooltip(&self, title: impl AsRef<str>, key: impl AsRef<str>) -> SharedString {
-        let title = title.as_ref();
-        let key = key.as_ref();
-        let separator = if self.author.is_empty() { "" } else { " · " };
-        let merge = if self.merge { format!(" · {}", i18n::merge()) } else { String::new() };
-        format!(
-            "{title}\n{}{separator}{} ({}){merge}\n{key}",
-            self.author, self.date, self.relative
-        )
-        .into()
+    fn tooltip(
+        &self,
+        title: SharedString,
+        key: SharedString,
+    ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static + use<> {
+        let author = self.author.clone();
+        let date = self.date.clone();
+        let relative = self.relative.clone();
+        let merge = self.merge.then(i18n::merge);
+        move |window, cx| {
+            let separator = if author.is_empty() { "" } else { " · " };
+            let (merge_separator, merge) = merge.map_or(("", ""), |label| (" · ", label));
+            Tooltip::new(format!(
+                "{title}\n{author}{separator}{date} ({relative}){merge_separator}{merge}\n{key}"
+            ))
+            .max_w(window.rem_size() * 42.)
+            .build(window, cx)
+        }
     }
 }
 

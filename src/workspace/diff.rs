@@ -9,17 +9,22 @@ use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, Window, div,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
+    div,
 };
 
+pub use self::prepared::PreparedDiff;
+use self::prepared::SplitSource;
 use self::split::{CENTERED_SPLIT, SplitChanged, SplitDiff, SplitSelection};
 use self::split_document::SplitDocument;
 use self::unified_overview::UnifiedOverview;
-use crate::repository::{ChangeGroup, DiffAction, DiffBundle, DiffPatch};
+use crate::repository::{ChangeGroup, DiffAction, DiffExtent, DiffPatch};
 use crate::{i18n, theme};
 
 mod content;
 mod patch_actions;
+mod prepared;
+mod preview;
 mod search;
 mod split;
 mod split_connector;
@@ -49,7 +54,8 @@ pub struct DiffTarget {
 }
 
 impl DiffTarget {
-    pub fn new(path: PathBuf, group: Option<ChangeGroup>) -> Self {
+    pub fn new(path: impl Into<PathBuf>, group: Option<ChangeGroup>) -> Self {
+        let path = path.into();
         Self { path, group }
     }
 }
@@ -60,6 +66,7 @@ pub struct DiffChangeApplied {
     path: PathBuf,
     group: ChangeGroup,
     action: DiffAction,
+    success: bool,
 }
 
 impl DiffChangeApplied {
@@ -69,7 +76,22 @@ impl DiffChangeApplied {
         group: ChangeGroup,
         action: DiffAction,
     ) -> Self {
-        Self { root: root.into(), path: path.into(), group, action }
+        let root = root.into();
+        let path = path.into();
+        Self { root, path, group, action, success: true }
+    }
+
+    fn needs_revalidation(
+        root: impl Into<PathBuf>,
+        path: impl Into<PathBuf>,
+        group: ChangeGroup,
+        action: DiffAction,
+    ) -> Self {
+        Self { success: false, ..Self::new(root, path, group, action) }
+    }
+
+    pub fn is_success(&self) -> bool {
+        self.success
     }
 
     pub fn root(&self) -> &Path {
@@ -89,6 +111,17 @@ impl DiffChangeApplied {
     }
 }
 
+pub struct DiffPresentation {
+    preserve_location: bool,
+    mode: DiffMode,
+}
+
+impl DiffPresentation {
+    pub fn new(preserve_location: bool, mode: DiffMode) -> Self {
+        Self { preserve_location, mode }
+    }
+}
+
 pub struct DiffView {
     state: Entity<DiffState>,
     _state_subscription: Subscription,
@@ -99,9 +132,13 @@ pub struct DiffView {
     patch: Arc<String>,
     model: Option<Arc<DiffPatch>>,
     overview: Option<Arc<UnifiedOverview>>,
+    extent: DiffExtent,
+    split_source: Option<SplitSource>,
+    split_task: Option<Task<()>>,
+    split_failed: bool,
     split: Option<(Entity<SplitDiff>, [Subscription; 2])>,
     split_ratio: f32,
-    tool_error: Option<String>,
+    tool_error: Option<SharedString>,
     selected_scope: Option<crate::repository::PatchScope>,
     selection_snapshot: Option<DiffLineRange>,
     selected_count: usize,
@@ -124,7 +161,8 @@ impl EventEmitter<DiffChangeApplied> for DiffView {}
 impl DiffView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mode = DiffMode::Split;
-        let state = cx.new(|cx| DiffState::new([], cx).with_mode(mode).with_context_lines(None));
+        let state = cx
+            .new(|cx| DiffState::new([], cx).with_mode(DiffMode::Unified).with_context_lines(None));
         let search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n::diff_search_placeholder()));
         let search_subscription =
@@ -146,6 +184,10 @@ impl DiffView {
             patch: Arc::new(String::new()),
             model: None,
             overview: None,
+            extent: DiffExtent::Regular,
+            split_source: None,
+            split_task: None,
+            split_failed: false,
             split: None,
             split_ratio: CENTERED_SPLIT,
             tool_error: None,
@@ -169,76 +211,28 @@ impl DiffView {
 
     pub fn load(
         &mut self,
-        root: PathBuf,
-        bundle: DiffBundle,
+        root: impl Into<PathBuf>,
+        prepared: PreparedDiff,
         target: DiffTarget,
-        preserve_location: bool,
+        presentation: DiffPresentation,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let root = root.into();
         let stage_destination = self.pending_stage_destination.take().filter(|_| {
-            preserve_location && self.root == root && self.target.as_ref() == Some(&target)
+            presentation.preserve_location
+                && self.root == root
+                && self.target.as_ref() == Some(&target)
         });
         self.revision += 1;
         self.root = root;
         self.target = Some(target);
-        self.mode = self.state.read(cx).mode();
-        let preserved_location = preserve_location.then(|| self.location.clone()).flatten();
+        let preserved_location =
+            presentation.preserve_location.then(|| self.location.clone()).flatten();
         self.reset_document_interaction();
-
-        let (files, display_patch, operation_patch) = bundle.into_parts();
-        self.patch = Arc::new(operation_patch);
-        self.model = if self.patch.is_empty() {
-            None
-        } else {
-            match DiffPatch::parse(self.patch.as_str()) {
-                Ok(model) => {
-                    if let Some(message) = model.partial_error() {
-                        self.tool_error = Some(i18n::partial_unavailable(message));
-                    }
-                    Some(Arc::new(model))
-                },
-                Err(error) => {
-                    self.tool_error = Some(i18n::partial_unavailable(error.to_string()));
-                    None
-                },
-            }
-        };
-
-        let parsed = if display_patch.as_bytes().contains(&0) {
-            None
-        } else {
-            git2::Diff::from_buffer(display_patch.as_bytes()).ok()
-        };
-        self.overview = parsed.as_ref().and_then(UnifiedOverview::from_diff).map(Arc::new);
-
-        let document = match files.first() {
-            Some(file) if !requires_unified_view(file) => parsed
-                .as_ref()
-                .and_then(SplitDocument::from_diff)
-                .filter(|doc| {
-                    doc.row_count(DiffSide::Original) > 0 && doc.row_count(DiffSide::Modified) > 0
-                })
-                .map(Arc::new),
-            _ => None,
-        };
-        self.split = document.zip(files.first()).map(|(document, file)| {
-            let split = cx.new(|cx| SplitDiff::new(document, file, self.split_ratio, window, cx));
-            let selection =
-                cx.subscribe(&split, |this, _origin, selection: &Option<SplitSelection>, cx| {
-                    if this.split_entity().is_some() {
-                        this.set_split_selection(selection.as_ref(), cx);
-                    }
-                });
-            let resize = cx.subscribe(&split, |this, _, changed: &SplitChanged, cx| {
-                this.split_ratio = changed.ratio();
-                cx.notify();
-            });
-            (split, [selection, resize])
-        });
-
+        self.reset_split();
+        let files = prepared.install(self);
         self.state.update(cx, |state, cx| state.set_files(files, cx));
-        self.sync_split_context(cx);
 
         let next_block = stage_destination.as_ref().and_then(|position| self.block_at(position));
         if let Some(index) = next_block {
@@ -254,6 +248,9 @@ impl DiffView {
             }
         }
         self.update_search(cx);
+        if presentation.mode == DiffMode::Split && self.extent == DiffExtent::Regular {
+            self.set_mode(presentation.mode, window, cx);
+        }
         cx.notify();
     }
 
@@ -264,7 +261,8 @@ impl DiffView {
         self.patch = Arc::default();
         self.model = None;
         self.overview = None;
-        self.split = None;
+        self.extent = DiffExtent::Regular;
+        self.reset_split();
         self.pending_stage_destination = None;
         self.reset_document_interaction();
         self.state.update(cx, |state, cx| state.set_files([], cx));
@@ -281,12 +279,92 @@ impl DiffView {
         self.clear_search_results();
     }
 
-    pub fn mode(&self, cx: &App) -> DiffMode {
-        self.state.read(cx).mode()
+    fn reset_split(&mut self) {
+        self.mode = DiffMode::Unified;
+        self.split_task = None;
+        self.split_source = None;
+        self.split_failed = false;
+        self.split = None;
     }
 
-    pub fn set_mode(&self, mode: DiffMode, cx: &mut App) {
-        self.state.update(cx, |state, cx| state.set_mode(mode, cx));
+    pub fn write_in_flight(&self) -> bool {
+        self.write_task.is_some()
+    }
+
+    pub fn mode(&self, _cx: &App) -> DiffMode {
+        self.mode
+    }
+
+    pub fn set_mode(&mut self, mode: DiffMode, window: &mut Window, cx: &mut Context<Self>) {
+        if mode == DiffMode::Unified {
+            self.split_task = None;
+            self.show_mode(mode, cx);
+            return;
+        }
+        if self.split.is_some() {
+            self.show_mode(mode, cx);
+            return;
+        }
+        if self.split_task.is_some() || self.split_failed {
+            return;
+        }
+        let Some(source) = self.split_source.clone() else { return };
+        let revision = self.revision;
+        let prepare = cx.background_spawn(async move { source.prepare().map(Arc::new) });
+        self.split_task = Some(cx.spawn_in(window, async move |view, cx| {
+            let result = prepare.await;
+            let _ = view.update_in(cx, |this, window, cx| {
+                if this.revision == revision {
+                    this.split_task = None;
+                    this.install_split(result, window, cx);
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    fn install_split(
+        &mut self,
+        document: Option<Arc<SplitDocument>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((document, file)) = document.zip(self.state.read(cx).files().first().cloned())
+        else {
+            self.split_failed = true;
+            return;
+        };
+        let split = cx.new(|cx| SplitDiff::new(document, &file, self.split_ratio, window, cx));
+        let selection =
+            cx.subscribe(&split, |this, origin, selection: &Option<SplitSelection>, cx| {
+                if this.split_entity() == Some(&origin) {
+                    this.set_split_selection(selection.as_ref(), cx);
+                }
+            });
+        let resize = cx.subscribe(&split, |this, _, changed: &SplitChanged, cx| {
+            this.split_ratio = changed.ratio();
+            cx.notify();
+        });
+        self.split = Some((split, [selection, resize]));
+        self.show_mode(DiffMode::Split, cx);
+    }
+
+    fn show_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
+        if self.mode != mode {
+            self.revision += 1;
+            self.mode = mode;
+            self.selected_scope = None;
+            self.selection_snapshot = None;
+            self.selected_count = 0;
+            self.state.update(cx, |state, cx| state.set_selected_lines(None, cx));
+            self.sync_split_context(cx);
+            if let Some(position) = self.location.clone() {
+                self.reveal_position(position, cx);
+            }
+            self.update_search(cx);
+        }
+        cx.notify();
     }
 
     pub fn changed_lines(&self, cx: &App) -> usize {
@@ -294,11 +372,16 @@ impl DiffView {
     }
 
     fn read_only(&self) -> bool {
-        self.target.as_ref().is_none_or(|target| target.group.is_none())
+        self.extent != DiffExtent::Regular
+            || self.target.as_ref().is_none_or(|target| target.group.is_none())
     }
 
     pub fn split_available(&self) -> bool {
-        self.split.is_some()
+        self.split.is_some() || (self.split_source.is_some() && !self.split_failed)
+    }
+
+    pub fn split_loading(&self) -> bool {
+        self.split_task.is_some()
     }
 
     pub fn block_count(&self) -> usize {
@@ -340,16 +423,6 @@ impl DiffView {
     }
 
     fn on_state_changed(&mut self, cx: &mut Context<Self>) {
-        let mode = self.state.read(cx).mode();
-        let mode_changed = mode != self.mode;
-        self.mode = mode;
-        if mode_changed {
-            self.sync_split_context(cx);
-            self.highlight_split_matches(cx);
-            if let Some(position) = self.location.clone() {
-                self.reveal_position(position, cx);
-            }
-        }
         self.selection_changed(cx);
         cx.notify();
     }
@@ -420,6 +493,7 @@ impl Render for DiffView {
                     cx.stop_propagation();
                 }
             }))
+            .children(self.preview_notice(cx))
             .when(self.search_open, |view| view.child(self.render_search(window, cx)))
             .when_some(error, |view, error| {
                 view.child(

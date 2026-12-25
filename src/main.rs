@@ -30,7 +30,7 @@ fn main() -> ExitCode {
             },
         };
     }
-    let path = path.map(PathBuf::from);
+    let explicit_path = path.map(PathBuf::from);
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .with_quit_mode(QuitMode::LastWindowClosed)
@@ -38,13 +38,11 @@ fn main() -> ExitCode {
             gpui_kit::init(cx);
             theme::install(cx);
             settings::init(cx);
-            let path = match path {
-                Some(path) => Some(path),
-                None => settings::last_repository(cx).filter(|path| check_worktree(path).is_ok()),
-            };
+            let restore_path =
+                if explicit_path.is_none() { settings::last_repository(cx) } else { None };
             desktop_commands::register(cx);
             desktop_commands::rebuild_menus(cx);
-            window::open(path, cx);
+            window::open(explicit_path, restore_path, cx);
         });
     ExitCode::SUCCESS
 }

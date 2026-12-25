@@ -124,6 +124,10 @@ impl SplitDiff {
         self.panes[side_index(side)].editor()
     }
 
+    pub fn search_document(&self) -> (Arc<SplitDocument>, SharedString) {
+        (self.document.clone(), self.path.clone())
+    }
+
     pub fn block_controls(
         &self,
         markers: Vec<DiffGutterMarker>,

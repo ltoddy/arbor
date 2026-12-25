@@ -17,8 +17,8 @@ use gpui_kit::{
 };
 
 use crate::repository::{ChangeGroup, FileChange, ImageDiff, ImageSide};
+use crate::workspace::WorkspaceView;
 use crate::workspace::labels::diff_path;
-use crate::workspace::{FileCommand, WorkspaceView};
 use crate::{i18n, theme};
 
 #[derive(Default)]
@@ -215,7 +215,10 @@ impl WorkspaceView {
         let view = self.diff_view.read(cx);
         let mode = view.mode(cx);
         let block_count = view.block_count();
-        let split_available = view.split_available();
+        let ready = self.patch_status.is_ready();
+        let split_available = ready && view.split_available() && !view.split_loading();
+        let split_label = view.split_mode_label();
+        let reports_all_changes = view.reports_all_changes();
         let differences = view.changed_lines(cx);
         let navigable = self.patch_status.is_ready() && differences > 0;
         let showing_images = matches!(self.patch_status, PatchStatus::Images(_));
@@ -227,7 +230,11 @@ impl WorkspaceView {
                 .icon(gpui_kit::assets::IconName::Undo2)
                 .accessibility_label(i18n::discard_file())
                 .tooltip(i18n::discard_file())
-                .disabled(file_commands_busy || self.patch_status.is_loading())
+                .disabled(
+                    file_commands_busy
+                        || self.patch_task.is_some()
+                        || (!showing_images && self.patch_status.fingerprint().is_none()),
+                )
                 .on_click(cx.listener(|this, _, window, cx| this.confirm_discard(window, cx)))
         });
         let file_index_button =
@@ -266,7 +273,7 @@ impl WorkspaceView {
                 .small()
                 .child(
                     Button::new("split")
-                        .label(i18n::split())
+                        .label(split_label)
                         .tooltip(i18n::split_diff())
                         .selected(mode == DiffMode::Split)
                         .disabled(!split_available),
@@ -277,10 +284,14 @@ impl WorkspaceView {
                         .tooltip(i18n::unified_diff())
                         .selected(mode == DiffMode::Unified),
                 )
-                .on_click(cx.listener(|this, selected: &Vec<usize>, _, cx| {
-                    this.preferred_diff_mode =
+                .on_click(cx.listener(|this, selected: &Vec<usize>, window, cx| {
+                    if !this.patch_status.is_ready() {
+                        return;
+                    }
+                    let mode =
                         if selected.contains(&0) { DiffMode::Split } else { DiffMode::Unified };
-                    this.sync_diff_mode(cx);
+                    this.preferred_diff_mode = mode;
+                    this.diff_view.update(cx, |view, cx| view.set_mode(mode, window, cx));
                     cx.notify();
                 }))
                 .into_any_element()
@@ -364,7 +375,10 @@ impl WorkspaceView {
                     .text_right()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .children(navigable.then(|| i18n::changed_lines(differences))),
+                    .children(
+                        (navigable && reports_all_changes)
+                            .then(|| i18n::changed_lines(differences)),
+                    ),
             )
             .children(file_index_button)
             .children(discard)
@@ -378,54 +392,117 @@ impl WorkspaceView {
         self.selected.as_ref().filter(|file| file.is_discardable())
     }
 
-    fn confirm_discard(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_commands_busy(cx) || self.patch_status.is_loading() {
+    fn confirm_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use std::sync::Arc;
+
+        use gpui_kit::AppContext as _;
+
+        use crate::repository::GitWorktree;
+
+        if self.file_commands_busy(cx)
+            || self.patch_task.is_some()
+            || self.patch_status.is_loading()
+        {
             return;
         }
         let (Some(file), Some(repository)) = (self.discardable_file(), &self.repository) else {
             return;
         };
-        let root = repository.root().to_owned();
         let description = file.previous_path().map_or_else(
             || i18n::discard_confirm_description(file.path().display()),
             |previous| i18n::discard_rename_description(file.path().display(), previous.display()),
         );
         let file = file.clone();
-        let fingerprint = self.patch_status.fingerprint();
-        let image_revision =
-            matches!(self.patch_status, PatchStatus::Images(_)).then_some(self.patch_revision);
-        let owner = cx.weak_entity();
-        window.open_alert_dialog(cx, move |dialog, _, cx| {
-            let owner = owner.clone();
+        let root = repository.root().to_owned();
+        let capture = {
             let root = root.clone();
             let file = file.clone();
-            dialog
-                .bg(theme::popup_surface(cx))
-                .confirm()
-                .title(i18n::discard_confirm_title())
-                .description(description.clone())
-                .cancel_text(i18n::cancel())
-                .ok_text(i18n::discard_changes())
-                .ok_variant(ButtonVariant::Danger)
-                .on_ok(move |_, window, cx| {
-                    let _ = owner.update(cx, |this, cx| {
-                        if this.file_commands_busy(cx)
-                            || this.patch_status.is_loading()
-                            || this.patch_status.fingerprint() != fingerprint
-                            || image_revision.is_some_and(|revision| {
-                                this.patch_revision != revision || this.patch_task.is_some()
-                            })
-                            || this.discardable_file() != Some(&file)
-                            || this.repository.as_ref().is_none_or(|repo| repo.root() != root)
-                        {
-                            window.push_notification(Notification::warning(i18n::stale_diff()), cx);
-                        } else {
-                            this.run_file_command(file.clone(), FileCommand::discard(), window, cx);
-                        }
-                    });
-                    true
-                })
-        });
+            cx.background_spawn(async move { GitWorktree::open(root)?.prepare_discard(&file) })
+        };
+        let revision = self.patch_revision;
+        let current = {
+            let root = root.clone();
+            move |this: &Self| {
+                this.patch_revision == revision
+                    && this.patch_task.is_none()
+                    && !this.patch_status.is_loading()
+                    && this.discardable_file() == Some(&file)
+                    && this.repository.as_ref().is_some_and(|repo| repo.root() == root)
+            }
+        };
+        self.file_task = Some(cx.spawn_in(window, async move |owner, cx| {
+            let snapshot = capture.await;
+            let _ = owner.update_in(cx, |this, window, cx| {
+                this.file_task = None;
+                this.notify_workspace_changed(cx);
+                this.schedule_refresh(window, cx);
+                if !current(this) || this.file_commands_busy(cx) {
+                    window.push_notification(Notification::warning(i18n::stale_diff()), cx);
+                    return;
+                }
+                let snapshot = match snapshot {
+                    Ok(snapshot) => Arc::new(snapshot),
+                    Err(error) => {
+                        window.push_notification(
+                            Notification::error(error.to_string()).title(i18n::discard_failed()),
+                            cx,
+                        );
+                        return;
+                    },
+                };
+                let owner = cx.weak_entity();
+                window.open_alert_dialog(cx, move |dialog, _, cx| {
+                    let owner = owner.clone();
+                    let current = current.clone();
+                    let root = root.clone();
+                    let snapshot = Arc::clone(&snapshot);
+                    dialog
+                        .bg(theme::popup_surface(cx))
+                        .confirm()
+                        .title(i18n::discard_confirm_title())
+                        .description(description.clone())
+                        .cancel_text(i18n::cancel())
+                        .ok_text(i18n::discard_changes())
+                        .ok_variant(ButtonVariant::Danger)
+                        .on_ok(move |_, window, cx| {
+                            let _ = owner.update(cx, |this, cx| {
+                                if !current(this) || this.file_commands_busy(cx) {
+                                    window.push_notification(
+                                        Notification::warning(i18n::stale_diff()),
+                                        cx,
+                                    );
+                                    return;
+                                }
+                                let root = root.clone();
+                                let snapshot = Arc::clone(&snapshot);
+                                let discard = cx.background_spawn(async move {
+                                    GitWorktree::open(root)?.discard_confirmed(&snapshot)
+                                });
+                                this.file_task =
+                                    Some(cx.spawn_in(window, async move |owner, cx| {
+                                        let result = discard.await;
+                                        let _ = owner.update_in(cx, |this, window, cx| {
+                                            this.file_task = None;
+                                            this.notify_workspace_changed(cx);
+                                            this.refresh_worktree(window, cx);
+                                            if let Err(error) = result {
+                                                window.push_notification(
+                                                    Notification::error(error.to_string())
+                                                        .title(i18n::discard_failed())
+                                                        .autohide(false),
+                                                    cx,
+                                                );
+                                            }
+                                        });
+                                    }));
+                                this.notify_workspace_changed(cx);
+                            });
+                            true
+                        })
+                });
+            });
+        }));
+        self.notify_workspace_changed(cx);
     }
 
     fn versions(

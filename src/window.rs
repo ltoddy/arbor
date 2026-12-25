@@ -8,10 +8,17 @@ use gpui_kit::{
 
 use crate::workspace::WorkspaceView;
 
-pub fn open(path: Option<PathBuf>, cx: &mut App) {
+pub fn open(explicit_path: Option<PathBuf>, restore_path: Option<PathBuf>, cx: &mut App) {
+    let restore_path = restore_path.filter(|_| explicit_path.is_none());
     gpui_kit::open_window(options(cx), cx, move |window, cx| {
         FrameRateIndicator::new(window).start(window, cx);
-        cx.new(|cx| WorkspaceView::new(path, window, cx))
+        cx.new(|cx| {
+            let mut workspace = WorkspaceView::new(explicit_path, window, cx);
+            if let Some(path) = restore_path {
+                workspace.restore_repository(path, window, cx);
+            }
+            workspace
+        })
     })
     .detach_and_log_err(cx);
 }

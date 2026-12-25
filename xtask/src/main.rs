@@ -149,7 +149,9 @@ fn install() {
     println!("Linked {} -> {}", dirs.cargo_binary().display(), launcher_target.display());
 }
 
-fn link_launcher(link: &Path, target: &Path) {
+fn link_launcher(link: impl AsRef<Path>, target: impl AsRef<Path>) {
+    let link = link.as_ref();
+    let target = target.as_ref();
     let _ = fs::remove_file(link);
     if let Some(parent) = link.parent() {
         fs::create_dir_all(parent).expect("failed to create launcher link directory");

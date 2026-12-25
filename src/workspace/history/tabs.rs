@@ -15,13 +15,13 @@ use gpui_kit::{
     Styled as _, Window, div, relative,
 };
 
-use crate::repository::CommitDetails;
+use crate::repository::{CommitDetails, LineStats};
 use crate::workspace::file_list::{file_list_header, file_list_note};
-use crate::workspace::history::{Details, HistoryView};
+use crate::workspace::history::{Details, HistoryView, messages};
 use crate::{i18n, theme};
 
 impl HistoryView {
-    pub fn render_log(&self, window: &Window, cx: &App) -> Div {
+    pub fn render_log(&self, window: &Window, cx: &Context<Self>) -> Div {
         let unit = window.rem_size();
         div().flex_1().min_h_0().min_w_0().child(
             h_resizable("history-log-columns")
@@ -49,7 +49,7 @@ impl HistoryView {
         )
     }
 
-    fn render_commits(&self, window: &Window, cx: &App) -> Div {
+    fn render_commits(&self, window: &Window, cx: &Context<Self>) -> Div {
         let scope = self
             .selected_ref
             .as_ref()
@@ -71,11 +71,12 @@ impl HistoryView {
                     ),
             )
             .child(list_panel("history-commits", &self.commits, window, cx))
+            .child(self.render_paging(cx))
     }
 
     fn render_details(&self, window: &Window, cx: &App) -> Div {
         let panel = div().size_full().min_w_0().min_h_0();
-        let details = match &self.details {
+        let (details, line_totals) = match &self.details {
             Details::Idle => {
                 return panel
                     .child(file_list_note(SharedString::new_static(i18n::select_commit()), cx));
@@ -90,7 +91,7 @@ impl HistoryView {
                         .text_color(cx.theme().danger),
                 );
             },
-            Details::Ready(details) => details,
+            Details::Ready { details, line_totals } => (details, *line_totals),
         };
         let unit = window.rem_size();
         panel.child(
@@ -99,7 +100,7 @@ impl HistoryView {
                 .child(
                     resizable_panel()
                         .size_range(unit * 2.5..Pixels::MAX)
-                        .child(self.render_commit_files(details, window, cx)),
+                        .child(self.render_commit_files(details, line_totals, window, cx)),
                 )
                 .child(
                     resizable_panel()
@@ -109,14 +110,20 @@ impl HistoryView {
         )
     }
 
-    fn render_commit_files(&self, details: &CommitDetails, window: &Window, cx: &App) -> Div {
+    fn render_commit_files(
+        &self,
+        details: &CommitDetails,
+        line_totals: Option<LineStats>,
+        window: &Window,
+        cx: &App,
+    ) -> Div {
         let count = details.files().len();
         pane_column()
             .child(
                 file_list_header(
                     i18n::files(),
                     Some(count.to_string()),
-                    (count > 0).then(|| ("commit-line-totals", details.line_totals())),
+                    line_totals.filter(|_| count > 0).map(|totals| ("commit-line-totals", totals)),
                     cx,
                 )
                 .py_0p5(),
@@ -128,9 +135,9 @@ impl HistoryView {
         let hash =
             SharedString::from(self.selected_commit.map(|id| id.to_string()).unwrap_or_default());
         let message = if details.message().trim().is_empty() {
-            i18n::no_commit_message()
+            SharedString::new_static(i18n::no_commit_message())
         } else {
-            details.message()
+            SharedString::from(details.message())
         };
         pane_column()
             .overflow_y_scrollbar()
@@ -156,42 +163,77 @@ impl HistoryView {
                                     .min_w_0()
                                     .font_family(cx.theme().mono_font_family.clone()),
                             )
-                            .children(self.selected_commit.map(|id| {
-                                Clipboard::new(SharedString::from(format!("copy-commit-hash:{id}")))
+                            .children(self.selected_commit.is_some().then(|| {
+                                let label = SharedString::new_static(i18n::copy_commit_hash());
+                                Clipboard::new(format!("copy-commit-hash:{hash}"))
                                     .accessibility_id("copy-commit-hash")
-                                    .accessibility_label(i18n::copy_commit_hash())
-                                    .tooltip(i18n::copy_commit_hash())
+                                    .accessibility_label(label.clone())
+                                    .tooltip(label)
                                     .value(hash)
                             })),
                     )
-                    .child(div().mt_1().text_sm().child(message.to_owned())),
+                    .child(div().mt_1().text_sm().child(message)),
             )
     }
 }
 
-pub fn render_worktrees(view: &HistoryView, window: &Window, cx: &Context<HistoryView>) -> Div {
-    v_flex()
-        .flex_1()
-        .min_h_0()
-        .child(
-            h_flex()
-                .flex_shrink_0()
-                .justify_between()
-                .px_3()
-                .py_0p5()
-                .border_b_1()
-                .border_color(cx.theme().border)
-                .child(div().text_sm().font_semibold().child(i18n::worktrees()))
-                .child(
-                    Button::new("open-worktree")
-                        .small()
-                        .ghost()
-                        .label(i18n::open_worktree())
-                        .disabled(view.worktree_at(None, cx).is_none())
-                        .on_click(cx.listener(|this, _, _, cx| this.open_worktree(None, cx))),
-                ),
-        )
-        .child(list_panel("history-worktrees", &view.worktrees, window, cx))
+impl HistoryView {
+    pub fn render_worktrees(&self, window: &Window, cx: &Context<Self>) -> Div {
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .justify_between()
+                    .px_3()
+                    .py_0p5()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(div().text_sm().font_semibold().child(i18n::worktrees()))
+                    .child(
+                        Button::new("open-worktree")
+                            .small()
+                            .ghost()
+                            .label(SharedString::new_static(i18n::open_worktree()))
+                            .disabled(self.worktree_at(None, cx).is_none())
+                            .on_click(cx.listener(|this, _, _, cx| this.open_worktree(None, cx))),
+                    ),
+            )
+            .children(
+                self.worktrees
+                    .is_loading()
+                    .then(|| file_list_note(messages::reading_worktrees(), cx)),
+            )
+            .children(self.worktrees.error().map(|error| {
+                h_flex()
+                    .px_3()
+                    .gap_2()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(cx.theme().danger)
+                            .child(messages::couldnt_read_worktrees(error)),
+                    )
+                    .child(
+                        Button::new("retry-worktrees")
+                            .small()
+                            .ghost()
+                            .label(messages::retry())
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.load_worktrees(window, cx)),
+                            ),
+                    )
+            }))
+            .children(
+                self.worktrees
+                    .has_entries()
+                    .then(|| list_panel("history-worktrees", self.worktrees.rows(), window, cx)),
+            )
+    }
 }
 
 fn pane_column() -> Div {
