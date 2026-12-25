@@ -28,11 +28,11 @@ pub fn no_loaded_matches() -> &'static str {
     }
 }
 
-pub fn folded_graph_lanes() -> &'static str {
+pub fn graph_overflow() -> &'static str {
     match Language::current() {
-        Language::Chinese => "空心节点和斜虚线表示部分分支连线已折叠。选择左侧的引用可缩小范围。",
+        Language::Chinese => "省略号表示右侧还有轨道。这些轨道上的提交用图右缘的圆点标记。",
         Language::English => {
-            "Hollow nodes and diagonal dashes indicate folded branch lines. Select a ref to narrow the graph."
+            "An ellipsis means more lanes extend to the right. Commits on those lanes are marked with a dot at the edge."
         },
     }
 }

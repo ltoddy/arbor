@@ -1,12 +1,13 @@
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use git2::Oid;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     Bounds, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, Pixels,
-    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, fill, point, quad, relative,
-    rems, size, transparent_black,
+    Point, StatefulInteractiveElement as _, Styled as _, Window, canvas, div, fill, point,
+    relative, rems, size,
 };
 
 use crate::repository::CommitEntry;
@@ -14,15 +15,13 @@ use crate::theme;
 use crate::workspace::history::messages;
 
 const LANE_WIDTH: f32 = 0.70;
-const MIN_LANE_WIDTH: f32 = 0.58;
-const MAX_GUTTER_FRACTION: f32 = 0.25;
-const MAX_DETAILED_LANES: usize = 6;
+const OVERFLOW_WIDTH: f32 = 0.50;
+const MAX_GUTTER_FRACTION: f32 = 0.33;
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct CommitGraph {
-    rows: Vec<GraphRow>,
+    rows: Vec<Rc<GraphRow>>,
     active: ActiveLanes,
-    slots: usize,
 }
 
 impl CommitGraph {
@@ -38,29 +37,27 @@ impl CommitGraph {
         commits: impl Iterator<Item = &'a CommitEntry>,
         includes: impl Fn(&Oid) -> bool,
     ) {
-        self.rows.extend(commits.map(|commit| {
-            let row = self.active.advance(commit, &includes);
-            self.slots = self.slots.max(row.slots());
-            row
-        }));
+        self.rows.extend(commits.map(|commit| Rc::new(self.active.advance(commit, &includes))));
     }
 
     pub fn has_open_lanes(&self) -> bool {
-        self.active.detailed.iter().any(Option::is_some) || !self.active.folded.is_empty()
+        !self.active.lanes.is_empty()
     }
 
     pub fn gutter(&self, ix: usize) -> impl IntoElement + use<> {
-        let row = self.rows.get(ix).copied();
-        let slots = self.slots;
+        let row = self.rows.get(ix).cloned();
+        let columns = row.as_ref().map_or(0, |row| row.columns);
         let drawing = canvas(
             |_, _, _| (),
             move |bounds, (), window, cx| {
-                if let Some(row) = row.filter(|_| bounds.size.width > Pixels::ZERO) {
-                    let layout = LaneLayout::new(bounds.size.width, window.rem_size(), slots);
+                if let Some(row) = &row
+                    && bounds.size.width > Pixels::ZERO
+                {
+                    let drawing = GraphDrawing::new(bounds, window.rem_size(), row.columns);
                     row.paint(
-                        bounds,
-                        layout,
+                        &drawing,
                         theme::commit_graph_colors(cx),
+                        cx.theme().foreground,
                         cx.theme().muted_foreground,
                         window,
                     );
@@ -69,17 +66,16 @@ impl CommitGraph {
         )
         .size_full();
         let gutter = div()
-            .w(rems(slots as f32 * LANE_WIDTH))
+            .w(rems(columns as f32 * LANE_WIDTH + OVERFLOW_WIDTH))
             .max_w(relative(MAX_GUTTER_FRACTION))
+            .overflow_hidden()
             .flex_shrink_0()
             .self_stretch()
             .child(drawing);
-        if row.is_some_and(GraphRow::may_show_folded_lanes) {
+        if columns > 1 {
             gutter
                 .id("commit-graph")
-                .tooltip(|window, cx| {
-                    Tooltip::new(messages::folded_graph_lanes()).build(window, cx)
-                })
+                .tooltip(|window, cx| Tooltip::new(messages::graph_overflow()).build(window, cx))
                 .into_any_element()
         } else {
             gutter.into_any_element()
@@ -87,297 +83,263 @@ impl CommitGraph {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Lane(u8);
+#[derive(Debug)]
+struct Lane {
+    id: Oid,
+    color: u8,
+}
 
 impl Lane {
-    const FOLDED: Self = Self(MAX_DETAILED_LANES as u8);
-
-    fn new(index: usize) -> Self {
-        Self(index as u8)
-    }
-
-    fn index(self) -> usize {
-        usize::from(self.0)
-    }
-
-    fn detailed_index(self) -> Option<usize> {
-        (self != Self::FOLDED).then_some(self.index())
-    }
-
-    fn bit(self) -> u8 {
-        1 << self.0
+    fn new(id: Oid, color: u8) -> Self {
+        Self { id, color }
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-struct LaneSet(u8);
-
-impl LaneSet {
-    fn insert(&mut self, lane: Lane) {
-        self.0 |= lane.bit();
-    }
-
-    fn contains(self, lane: Lane) -> bool {
-        self.0 & lane.bit() != 0
-    }
-
-    fn below(self, limit: usize) -> impl Iterator<Item = Lane> {
-        (0..limit).map(Lane::new).filter(move |&lane| self.contains(lane))
-    }
-
-    fn reaches(self, limit: usize) -> bool {
-        self.0 >> limit != 0
-    }
-
-    fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-}
-
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct ActiveLanes {
-    detailed: [Option<Oid>; MAX_DETAILED_LANES],
-    folded: HashSet<Oid>,
+    lanes: Vec<Lane>,
+    colors: Rc<[u8]>,
+    parents: Vec<Oid>,
+    inserted: Vec<Lane>,
+    next_color: u8,
 }
 
 impl ActiveLanes {
     fn advance(&mut self, commit: &CommitEntry, includes: impl Fn(&Oid) -> bool) -> GraphRow {
-        let id = commit.id();
-        let incoming = self.take(id);
-        let node =
-            incoming.filter(|&lane| lane != Lane::FOLDED).unwrap_or_else(|| self.free_lane());
-
-        let mut passing = LaneSet::default();
-        for (index, target) in self.detailed.iter().enumerate() {
-            if target.is_some() {
-                passing.insert(Lane::new(index));
+        let node = self.index(commit.id()).unwrap_or(self.lanes.len());
+        let incoming = self.colors.clone();
+        let removed = usize::from(node < incoming.len());
+        let color = incoming.get(node).copied().unwrap_or_else(|| self.take_color());
+        self.parents.extend(commit.parents().iter().copied().filter(includes));
+        for i in 0..self.parents.len() {
+            let id = self.parents[i];
+            if self.index(id).is_none() && !self.inserted.iter().any(|lane| lane.id == id) {
+                let parent_color = if i == 0 { color } else { self.take_color() };
+                self.inserted.push(Lane::new(id, parent_color));
             }
         }
-        let mut parents = LaneSet::default();
-        for (index, &id) in commit.parents().iter().enumerate() {
-            if !includes(&id) {
-                continue;
-            }
-            let lane = self.find(id).unwrap_or_else(|| {
-                let lane = if index == 0 { node } else { self.free_lane() };
-                if let Some(index) = lane.detailed_index() {
-                    self.detailed[index] = Some(id);
-                } else {
-                    self.folded.insert(id);
-                }
-                lane
-            });
-            parents.insert(lane);
+        let inserted = self.inserted.len();
+        let colors_changed =
+            removed != inserted || (removed == 1 && self.inserted[0].color != color);
+        self.lanes.splice(node..node + removed, self.inserted.drain(..));
+        if colors_changed {
+            self.colors = self.lanes.iter().map(|lane| lane.color).collect();
         }
-        GraphRow::new(
-            node,
-            incoming,
-            passing,
-            parents,
-            parents.is_empty() && !commit.parents().is_empty(),
-            commit.parents().len() > 1,
-        )
-    }
-
-    fn take(&mut self, id: Oid) -> Option<Lane> {
-        let lane = self.find(id)?;
-        if let Some(index) = lane.detailed_index() {
-            self.detailed[index] = None;
-        } else {
-            self.folded.remove(&id);
-        }
-        Some(lane)
-    }
-
-    fn find(&self, id: Oid) -> Option<Lane> {
-        self.detailed
+        let parents = self
+            .parents
             .iter()
-            .position(|target| *target == Some(id))
-            .map(Lane::new)
-            .or_else(|| self.folded.contains(&id).then_some(Lane::FOLDED))
+            .filter_map(|&id| self.index(id))
+            .map(|index| ParentTrack::new(index, self.lanes[index].color))
+            .collect();
+        self.parents.clear();
+        GraphRow::new(node, incoming, parents, inserted, !commit.parents().is_empty())
     }
 
-    fn free_lane(&self) -> Lane {
-        self.detailed.iter().position(Option::is_none).map_or(Lane::FOLDED, Lane::new)
-    }
-}
-
-struct LaneLayout {
-    step: Pixels,
-    detailed: usize,
-}
-
-impl LaneLayout {
-    fn new(width: Pixels, rem: Pixels, slots: usize) -> Self {
-        let capacity = (width / (rem * MIN_LANE_WIDTH)).floor().max(1.) as usize;
-        let shown = slots.min(capacity).max(1);
-        let detailed = if shown < slots { shown - 1 } else { shown.min(MAX_DETAILED_LANES) };
-        let step = (width / shown as f32).min(rem * LANE_WIDTH);
-        Self { step, detailed }
+    fn index(&self, id: Oid) -> Option<usize> {
+        self.lanes.iter().position(|lane| lane.id == id)
     }
 
-    fn is_folded(&self, lane: Lane) -> bool {
-        lane.index() >= self.detailed
-    }
-
-    fn x(&self, left: Pixels, lane: Lane) -> Pixels {
-        left + self.step * (lane.index().min(self.detailed) as f32 + 0.5)
+    fn take_color(&mut self) -> u8 {
+        let color = self.next_color;
+        self.next_color = self.next_color.wrapping_add(1);
+        color
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
+struct ParentTrack {
+    index: usize,
+    color: u8,
+}
+
+impl ParentTrack {
+    fn new(index: usize, color: u8) -> Self {
+        Self { index, color }
+    }
+}
+
+#[derive(Debug)]
 struct GraphRow {
-    node: Lane,
-    incoming: Option<Lane>,
-    passing: LaneSet,
-    parents: LaneSet,
+    node: usize,
+    columns: usize,
+    incoming: Rc<[u8]>,
+    parents: Box<[ParentTrack]>,
+    inserted: usize,
     continues: bool,
-    merge: bool,
 }
 
 impl GraphRow {
     fn new(
-        node: Lane,
-        incoming: Option<Lane>,
-        passing: LaneSet,
-        parents: LaneSet,
-        continues: bool,
-        merge: bool,
+        node: usize,
+        incoming: Rc<[u8]>,
+        parents: Box<[ParentTrack]>,
+        inserted: usize,
+        has_parents: bool,
     ) -> Self {
-        Self { node, incoming, passing, parents, continues, merge }
-    }
-
-    fn slots(&self) -> usize {
-        let lanes = self.node.bit() | self.passing.0 | self.parents.0;
-        (u8::BITS - lanes.leading_zeros()) as usize
-    }
-
-    fn may_show_folded_lanes(self) -> bool {
-        self.node.index() > 0 || self.parents.reaches(1) || self.incoming == Some(Lane::FOLDED)
+        let replaced = usize::from(node < incoming.len());
+        let outgoing = incoming.len() - replaced + inserted;
+        let columns = incoming.len().max(outgoing).max(node + 1);
+        let continues = parents.is_empty() && has_parents;
+        Self { node, columns, incoming, parents, inserted, continues }
     }
 
     fn paint(
         &self,
-        bounds: Bounds<Pixels>,
-        layout: LaneLayout,
+        drawing: &GraphDrawing,
         colors: [Hsla; 5],
+        foreground: Hsla,
         muted: Hsla,
         window: &mut Window,
     ) {
-        let rem = window.rem_size();
-        let x = |lane| layout.x(bounds.left(), lane);
-        let color = |lane: Lane| colors[lane.index() % colors.len()];
-        let top = bounds.top();
-        let center = bounds.center().y;
-        let bottom = bounds.bottom();
-        let stroke = (rem * 0.09).min(layout.step * 0.15);
-        let node = x(self.node);
-        let folded = layout.is_folded(self.node);
-        let node_color = if folded { muted } else { color(self.node) };
-
-        for lane in self.passing.below(layout.detailed) {
-            paint_vertical(window, x(lane), top, bottom, stroke, color(lane));
-        }
-        if !folded && let Some(incoming) = self.incoming {
-            if layout.is_folded(incoming) {
-                paint_fold_hint(window, node, center, top, layout.step, stroke, muted);
-            } else {
-                paint_vertical(window, node, top, center, stroke, node_color);
-            }
-        }
-        for lane in self.parents.below(layout.detailed) {
-            let target = x(lane);
-            if lane == self.node {
-                paint_vertical(window, node, center, bottom, stroke, node_color);
-            } else {
-                let mut curve = PathBuilder::stroke(stroke);
-                curve.move_to(point(node, center));
-                let control_y = center + (bottom - center) * 0.6;
-                curve.cubic_bezier_to(
-                    point(target, bottom),
-                    point(node, control_y),
-                    point(target, control_y),
-                );
-                if let Ok(path) = curve.build() {
-                    window.paint_path(path, color(lane));
+        let color = |index: u8| colors[usize::from(index) % colors.len()];
+        let top = drawing.bounds.top();
+        let center = drawing.bounds.center().y;
+        let bottom = drawing.bounds.bottom();
+        let node = drawing.x(self.node);
+        for (index, &ink) in self.incoming.iter().enumerate().take(drawing.limit + 1) {
+            let x = drawing.x(index);
+            if index == self.node {
+                if index < drawing.limit {
+                    drawing.line(x, top, center, color(ink), window);
                 }
+                continue;
             }
-        }
-        if !folded && self.parents.reaches(layout.detailed) {
-            paint_fold_hint(window, node, center, bottom, layout.step, stroke, muted);
-        }
-        if self.continues && !folded {
-            let half = bottom - center;
-            for (start, end) in [(0., 0.48), (0.65, 0.84)] {
-                paint_vertical(
+            let target = if index < self.node { index } else { index - 1 + self.inserted };
+            if index >= drawing.limit && target >= drawing.limit {
+                continue;
+            }
+            if index == target {
+                drawing.line(x, top, bottom, color(ink), window);
+            } else {
+                if index < drawing.limit {
+                    drawing.line(x, top, center, color(ink), window);
+                }
+                drawing.stroke_path(
+                    &[point(x, center), point(drawing.x(target), bottom)],
+                    color(ink),
                     window,
-                    node,
-                    center + half * start,
-                    center + half * end,
-                    stroke,
-                    node_color,
                 );
             }
         }
-
-        let radius = (rem * if self.merge { 0.30 } else { 0.21 }).min(layout.step * 0.40);
-        if !self.merge {
-            let bounds =
-                Bounds::new(point(node - radius, center - radius), size(radius * 2., radius * 2.));
-            let dot = if folded {
-                quad(bounds, radius, transparent_black(), stroke, node_color, Default::default())
-            } else {
-                fill(bounds, node_color).corner_radii(radius)
-            };
-            window.paint_quad(dot);
-            return;
+        if self.continues && self.node < drawing.limit {
+            let half = bottom - center;
+            drawing.line(node, center, center + half * 0.35, muted, window);
+            drawing.line(node, center + half * 0.55, center + half * 0.83, muted, window);
         }
-
-        let mut marker = if folded { PathBuilder::stroke(stroke) } else { PathBuilder::fill() };
-        marker.add_polygon(
-            &[
-                point(node, center - radius),
-                point(node + radius, center),
-                point(node, center + radius),
-                point(node - radius, center),
-            ],
-            true,
-        );
-        if let Ok(path) = marker.build() {
-            window.paint_path(path, node_color);
+        for parent in self.parents.iter().rev() {
+            if self.node >= drawing.limit && parent.index >= drawing.limit {
+                continue;
+            }
+            drawing.branch(self.node, parent.index, center, bottom, color(parent.color), window);
+        }
+        if self.node < drawing.limit {
+            drawing.dot(point(node, center), drawing.step * 0.28, foreground, window);
+            if self.columns > drawing.limit {
+                drawing.ellipsis(center, muted, window);
+            }
+        } else {
+            drawing.dot(
+                point(drawing.overflow_x(), center),
+                drawing.overflow_radius(),
+                muted,
+                window,
+            );
         }
     }
 }
 
-fn paint_fold_hint(
-    window: &mut Window,
-    x: Pixels,
-    center: Pixels,
-    edge: Pixels,
+struct GraphDrawing {
+    bounds: Bounds<Pixels>,
     step: Pixels,
     stroke: Pixels,
-    color: Hsla,
-) {
-    let mut hint = PathBuilder::stroke(stroke);
-    for (start, end) in [(0.34, 0.54), (0.67, 0.89)] {
-        let at = |t| point(x + step * 0.52 * t, center + (edge - center) * t);
-        hint.move_to(at(start));
-        hint.line_to(at(end));
-    }
-    if let Ok(path) = hint.build() {
-        window.paint_path(path, color);
-    }
+    limit: usize,
 }
 
-fn paint_vertical(
-    window: &mut Window,
-    x: Pixels,
-    top: Pixels,
-    bottom: Pixels,
-    width: Pixels,
-    color: Hsla,
-) {
-    let bounds = Bounds::new(point(x - width * 0.5, top), size(width, bottom - top));
-    window.paint_quad(fill(bounds, color));
+impl GraphDrawing {
+    fn new(bounds: Bounds<Pixels>, rem: Pixels, columns: usize) -> Self {
+        let step = rem * LANE_WIDTH;
+        let capacity = ((bounds.size.width - step * 0.5) / step).floor();
+        let limit = (capacity.max(0.) as usize).min(columns);
+        let stroke = rem * 0.085;
+        Self { bounds, step, stroke, limit }
+    }
+
+    fn x(&self, index: usize) -> Pixels {
+        self.bounds.left() + self.step * (index as f32 + 0.5)
+    }
+
+    fn overflow_x(&self) -> Pixels {
+        (self.bounds.left() + self.step * self.limit as f32 + self.bounds.right()) * 0.5
+    }
+
+    fn overflow_radius(&self) -> Pixels {
+        (self.bounds.right() - self.overflow_x()).min(self.step * 0.28) * 0.8
+    }
+
+    fn line(&self, x: Pixels, top: Pixels, bottom: Pixels, color: Hsla, window: &mut Window) {
+        if x < self.bounds.right() {
+            let bounds =
+                Bounds::new(point(x - self.stroke * 0.5, top), size(self.stroke, bottom - top));
+            window.paint_quad(fill(bounds, color));
+        }
+    }
+
+    fn branch(
+        &self,
+        from: usize,
+        to: usize,
+        top: Pixels,
+        bottom: Pixels,
+        color: Hsla,
+        window: &mut Window,
+    ) {
+        if from == to {
+            self.line(self.x(to), top, bottom, color, window);
+            return;
+        }
+        let start = if from < self.limit { self.x(from) } else { self.overflow_x() };
+        let end = self.x(to);
+        let elbow = if from < to {
+            (end - self.step).max(start).min(self.bounds.right())
+        } else {
+            (end + self.step).min(start)
+        };
+        if elbow == start {
+            self.stroke_path(&[point(start, top), point(end, bottom)], color, window);
+        } else {
+            self.stroke_path(
+                &[point(start, top), point(elbow, top), point(end, bottom)],
+                color,
+                window,
+            );
+        }
+    }
+
+    fn stroke_path(&self, points: &[Point<Pixels>], color: Hsla, window: &mut Window) {
+        let Some((&start, rest)) = points.split_first() else { return };
+        let mut path = PathBuilder::stroke(self.stroke);
+        path.move_to(start);
+        for &point in rest {
+            path.line_to(point);
+        }
+        if let Ok(path) = path.build() {
+            window.paint_path(path, color);
+        }
+    }
+
+    fn dot(&self, at: Point<Pixels>, radius: Pixels, color: Hsla, window: &mut Window) {
+        let bounds =
+            Bounds::new(point(at.x - radius, at.y - radius), size(radius * 2., radius * 2.));
+        window.paint_quad(fill(bounds, color).corner_radii(radius));
+    }
+
+    fn ellipsis(&self, y: Pixels, color: Hsla, window: &mut Window) {
+        let x = self.overflow_x();
+        let radius = self.overflow_radius();
+        let dot = self.stroke.min(radius * 0.4);
+        for offset in [-radius, Pixels::ZERO, radius] {
+            let bounds = Bounds::new(point(x + offset - dot * 0.5, y - dot * 0.5), size(dot, dot));
+            window.paint_quad(fill(bounds, color));
+        }
+    }
 }
