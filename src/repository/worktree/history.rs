@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 use std::thread;
 
@@ -165,7 +166,7 @@ impl CommitEntry {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RefEntry {
     name: String,
     id: Oid,
@@ -253,6 +254,7 @@ impl WorktreeEntry {
 pub struct CommitDetails {
     message: String,
     author: String,
+    author_email: String,
     time: i64,
     files: Vec<CommitFile>,
 }
@@ -262,6 +264,7 @@ impl CommitDetails {
         Self {
             message: String::from_utf8_lossy(commit.message_bytes()).into_owned(),
             author: commit_author(commit),
+            author_email: String::from_utf8_lossy(commit.author().email_bytes()).into_owned(),
             time: commit.time().seconds(),
             files: diff.deltas().filter_map(|delta| CommitFile::from_delta(&delta)).collect(),
         }
@@ -273,6 +276,10 @@ impl CommitDetails {
 
     pub fn author(&self) -> &str {
         &self.author
+    }
+
+    pub fn author_email(&self) -> &str {
+        &self.author_email
     }
 
     pub fn time(&self) -> i64 {
@@ -354,6 +361,45 @@ impl Worktree {
     pub fn worktrees(&self) -> Result<Vec<WorktreeEntry>, RepositoryError> {
         self.read_worktrees()
             .map_err(|source| RepositoryError::git("list worktrees", &self.root, source))
+    }
+
+    pub fn branches_containing_commit(
+        &self,
+        id: Oid,
+        refs: &[RefEntry],
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Vec<String>, RepositoryError> {
+        let mut branches = Vec::new();
+        let mut reachability = HashMap::new();
+        for reference in refs {
+            if cancelled() {
+                break;
+            }
+            if !matches!(reference.kind(), "HEAD" | "Local" | "Remote")
+                || reference.is_remote_head_alias()
+            {
+                continue;
+            }
+            let tip = reference.id();
+            let contains = match reachability.entry(tip) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => {
+                    let contains = tip == id
+                        || self.repository.graph_descendant_of(tip, id).map_err(|source| {
+                            RepositoryError::git(
+                                "find branches containing commit",
+                                &self.root,
+                                source,
+                            )
+                        })?;
+                    *entry.insert(contains)
+                },
+            };
+            if contains {
+                branches.push(reference.name().to_owned());
+            }
+        }
+        Ok(branches)
     }
 
     pub fn commit_details_with_line_totals_until(

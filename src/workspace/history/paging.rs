@@ -127,12 +127,16 @@ impl HistoryView {
         {
             self.selected_ref = None;
         }
+        let refs_changed = self.history_refs.as_deref() != Some(history.refs());
         self.history_refs = Some(history.refs().to_vec());
         self.history_commits = commits;
         self.history = has_more.then_some(history);
         self.paging = Paging::ready(has_more);
         self.filter_refs(cx);
         self.update_commits(update, window, cx);
+        if refs_changed || self.commit_branches.as_ref().is_some_and(Result::is_err) {
+            self.load_commit_branches(window, cx);
+        }
     }
 
     pub fn prefetch(&mut self, generation: u64, window: &Window, cx: &mut Context<Self>) {

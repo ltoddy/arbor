@@ -167,8 +167,15 @@ messages! {
     select_commit: ("选择一个提交", "Select a commit"),
     reading_commit: ("正在读取提交…", "Reading commit…"),
     no_commit_message: ("（无提交信息）", "(No commit message)"),
-    files: ("文件", "Files"),
-    commit_message_detail: ("提交信息", "Commit message"),
+    one_file: ("1 个文件", "1 file"),
+    multiple_files(count): ("{count} 个文件", "{count} files"),
+    one_containing_branch: ("包含于 1 个分支", "In 1 branch"),
+    containing_branches(count): ("包含于 {count} 个分支", "In {count} branches"),
+    no_containing_branches: ("没有分支包含此提交", "No branches contain this commit"),
+    reading_containing_branches: ("正在查找所属分支…", "Finding containing branches…"),
+    couldnt_read_containing_branches: ("无法读取所属分支", "Couldn’t read containing branches"),
+    show_all_branches: ("显示全部分支", "Show all"),
+    show_fewer_branches: ("收起分支", "Show less"),
     copy_commit_hash: ("复制提交哈希", "Copy commit hash"),
     worktrees: ("工作树", "Worktrees"),
     open_worktree: ("打开工作树", "Open worktree"),
@@ -410,6 +417,14 @@ pub fn relative_time(timestamp: i64) -> String {
         Language::Chinese if delta < 0 => format!("{count} {unit}后"),
         Language::Chinese => format!("{count} {unit}前"),
     }
+}
+
+pub fn file_count(count: usize) -> String {
+    if count == 1 { one_file().to_owned() } else { multiple_files(count) }
+}
+
+pub fn branch_count(count: usize) -> String {
+    if count == 1 { one_containing_branch().to_owned() } else { containing_branches(count) }
 }
 
 pub fn absolute_time(timestamp: i64) -> String {

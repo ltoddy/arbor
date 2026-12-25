@@ -1,4 +1,5 @@
 mod commit_graph;
+mod files;
 mod messages;
 mod paging;
 mod refs;
@@ -14,7 +15,7 @@ use std::rc::Rc;
 use git2::Oid;
 use gpui_kit::base::{Tab, Tabs};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::list::{ListEvent, ListState};
+use gpui_kit::component::list::ListEvent;
 use gpui_kit::component::resizable::ResizableState;
 use gpui_kit::component::{ActiveTheme as _, IndexPath, Theme, h_flex, v_flex};
 use gpui_kit::{
@@ -22,14 +23,15 @@ use gpui_kit::{
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, div,
 };
 
+use self::files::CommitFileTree;
 use self::paging::{CommitUpdate, Paging};
 use self::refs::{RefKey, RefTree};
-use self::rows::{DockList, Rows, new_list, select_index};
+use self::rows::{DockList, Rows, new_list};
 use self::worktrees::Worktrees;
 use crate::repository::{
-    CommitDetails, CommitEntry, CommitFile, History, LineStats, RefEntry, Worktree,
+    CommitDetails, CommitEntry, CommitFile, History, LineStats, RefEntry, RepositoryError, Worktree,
 };
-use crate::workspace::file_list::{FileList, file_list_note};
+use crate::workspace::file_list::file_list_note;
 use crate::{i18n, theme};
 
 #[derive(Debug)]
@@ -109,7 +111,10 @@ pub struct HistoryView {
     commit_search: Entity<InputState>,
     refs: RefTree,
     commits: Rows<Oid>,
-    files: Entity<ListState<FileList>>,
+    files: CommitFileTree,
+    commit_branches: Option<Result<Vec<String>, RepositoryError>>,
+    show_all_commit_branches: bool,
+    commit_branches_task: Option<Task<()>>,
     worktrees: Worktrees,
     history_generation: u64,
     detail_generation: u64,
@@ -127,7 +132,7 @@ impl HistoryView {
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n::search_commits()));
         let refs = RefTree::new(cx);
         let commits: Rows<Oid> = new_list(i18n::no_commits_yet(), window, cx);
-        let files = FileList::state(window, cx);
+        let files = CommitFileTree::new(cx);
         let worktrees: Rows<PathBuf> = new_list(i18n::no_worktrees(), window, cx);
         let subscriptions = vec![
             cx.observe_global_in::<Theme>(window, Self::refresh_locale),
@@ -171,15 +176,6 @@ impl HistoryView {
                 };
                 this.select_commit(id, window, cx);
             }),
-            cx.subscribe(&files, |this, _, event, cx| {
-                if let ListEvent::Confirm(ix) = *event
-                    && ix.section == 0
-                    && let Some(id) = this.selected_commit
-                    && let Some(event) = this.commit_file_event(id, ix.row)
-                {
-                    cx.emit(event);
-                }
-            }),
             cx.subscribe(&worktrees, |this, _, event, cx| {
                 if let ListEvent::Confirm(ix) = *event {
                     this.open_worktree(Some(ix), cx);
@@ -205,6 +201,9 @@ impl HistoryView {
             refs,
             commits,
             files,
+            commit_branches: None,
+            show_all_commit_branches: false,
+            commit_branches_task: None,
             worktrees: Worktrees::new(worktrees),
             history_generation: 0,
             detail_generation: 0,
@@ -279,7 +278,6 @@ impl HistoryView {
             list.delegate_mut().filter(|_| true, i18n::no_worktrees());
             cx.notify();
         });
-        self.files.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
 
@@ -298,6 +296,9 @@ impl HistoryView {
     fn reset_details(&mut self, id: Option<Oid>) {
         self.selected_commit = id;
         self.detail_task = None;
+        self.commit_branches_task = None;
+        self.commit_branches = None;
+        self.show_all_commit_branches = false;
         self.detail_generation += 1;
         self.details = Details::default();
     }
@@ -307,10 +308,7 @@ impl HistoryView {
             return;
         }
         self.reset_details(id);
-        self.files.update(cx, |list, cx| {
-            *list.delegate_mut() = FileList::default();
-            select_index(list, None, window, cx);
-        });
+        self.files.rebuild(&[], cx);
         if let (Some(id), Some(root)) = (id, self.root.clone()) {
             self.details = Details::loading();
             let generation = self.detail_generation;
@@ -327,16 +325,13 @@ impl HistoryView {
             let task_receiver = published.clone();
             let task = cx.spawn_in(window, async move |this, cx| {
                 if let Ok(details) = task_receiver.recv().await {
-                    let installed = this.update_in(cx, |this, _, cx| {
+                    let installed = this.update_in(cx, |this, window, cx| {
                         if this.detail_generation != generation {
                             return false;
                         }
-                        let details = Rc::new(details);
-                        this.files.update(cx, |list, cx| {
-                            *list.delegate_mut() = FileList::from_commit(Rc::clone(&details));
-                            cx.notify();
-                        });
-                        this.details = Details::ready(details);
+                        this.files.rebuild(details.files(), cx);
+                        this.details = Details::ready(Rc::new(details));
+                        this.load_commit_branches(window, cx);
                         cx.notify();
                         true
                     });
@@ -366,6 +361,33 @@ impl HistoryView {
         cx.notify();
     }
 
+    fn load_commit_branches(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let (Some(id), Some(root), Some(refs)) =
+            (self.selected_commit, self.root.clone(), self.history_refs.as_ref())
+        else {
+            return;
+        };
+        if self.selected_details(id).is_none() {
+            return;
+        }
+        self.commit_branches_task = None;
+        self.commit_branches = None;
+        let refs = refs.clone();
+        let (cancelled, alive) = async_channel::bounded::<()>(1);
+        let read = cx.background_spawn(async move {
+            Worktree::open(root)?.branches_containing_commit(id, &refs, || cancelled.is_closed())
+        });
+        self.commit_branches_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = read.await;
+            drop(alive);
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.commit_branches = Some(result);
+                this.commit_branches_task = None;
+                cx.notify();
+            });
+        }));
+    }
+
     fn selected_details(&self, id: Oid) -> Option<&CommitDetails> {
         match &self.details {
             Details::Ready { details, .. } if self.selected_commit == Some(id) => Some(details),
@@ -384,19 +406,9 @@ impl HistoryView {
         Some((position, files.len()))
     }
 
-    pub fn select_file_at(
-        &mut self,
-        id: Oid,
-        position: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn select_file_at(&mut self, id: Oid, position: usize, cx: &mut Context<Self>) {
         let Some(event) = self.commit_file_event(id, position) else { return };
-        self.files.update(cx, |list, cx| {
-            list.set_selected_index(Some(IndexPath::new(position)), window, cx);
-            list.scroll_to_selected_item(window, cx);
-            cx.notify();
-        });
+        self.files.reveal(position, cx);
         cx.emit(event);
     }
 

@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 56 960 544" role="img" aria-labelledby="title description">
   <title id="title">Arbor 主窗口布局示意图</title>
   <desc id="description">窗口标题栏左侧是项目切换器和当前分支，右侧是仓库工具栏；下方是错误提示条。左侧是变更侧栏：标题行（右侧为总增删行数）、已暂存/未暂存文件列表（行尾为状态标记）和提交面板。
-    右侧上方是 Diff 面板（工具栏、版本对照行、正文、底部状态栏），下方是历史面板；历史日志页从左到右是引用栏、提交列表区和提交详情栏（提交文件列表标题行右侧为总增删行数）。虚线标出可调整大小的分隔线。</desc>
+    右侧上方是 Diff 面板（工具栏、版本对照行、正文、底部状态栏），下方是历史面板；历史日志页从左到右是引用栏、提交列表区和提交详情栏（提交文件树根节点右侧为总增删行数）。虚线标出可调整大小的分隔线。</desc>
   <style>
     text { font-family: system-ui, -apple-system, "PingFang SC", "Noto Sans CJK SC", sans-serif; fill: #15243a; }
     .label { font-size: 16px; font-weight: 650; }
@@ -103,7 +103,7 @@
   <path d="M457 474h230M457 494h200M457 514h220M457 534h180" stroke="#e6ecf4" stroke-width="3" stroke-linecap="round"/>
 
   <text class="label" x="732" y="430">提交详情栏</text>
-  <text class="detail" x="732" y="456">提交文件列表</text>
+  <text class="detail" x="732" y="456">提交文件树</text>
   <text class="tail" x="924" y="456" text-anchor="end"><tspan class="st-add">+34</tspan><tspan class="st-del"> −12</tspan></text>
   <path d="M732 474h180M732 488h150" stroke="#e6ecf4" stroke-width="3" stroke-linecap="round"/>
   <text class="detail" x="732" y="520">提交信息区</text>

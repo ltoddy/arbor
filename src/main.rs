@@ -1,3 +1,4 @@
+mod assets;
 mod desktop_commands;
 mod i18n;
 mod repository;
@@ -12,6 +13,7 @@ use std::process::ExitCode;
 
 use gpui_kit::QuitMode;
 
+use crate::assets::AppAssets;
 use crate::repository::check_worktree;
 
 fn main() -> ExitCode {
@@ -32,7 +34,7 @@ fn main() -> ExitCode {
     }
     let explicit_path = path.map(PathBuf::from);
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(AppAssets::new())
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             gpui_kit::init(cx);

@@ -1011,7 +1011,7 @@ impl WorkspaceView {
     fn select_file_at(&mut self, position: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((id, _)) = &self.historical_diff {
             let id = *id;
-            self.history.update(cx, |history, cx| history.select_file_at(id, position, window, cx));
+            self.history.update(cx, |history, cx| history.select_file_at(id, position, cx));
             return;
         }
         let file = self.files.update(cx, |list, cx| {

@@ -4,34 +4,22 @@ use std::rc::Rc;
 use git2::Delta;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, h_flex,
 };
 use gpui_kit::{
-    App, AppContext as _, Context, Div, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    WeakEntity, Window, div,
+    App, AppContext as _, Context, Div, Entity, Focusable as _, IntoElement, ParentElement as _,
+    SharedString, Styled as _, WeakEntity, Window, div,
 };
 
 use crate::i18n;
-use crate::repository::{
-    ChangeGroup, CommitDetails, CommitFile, FileChange, LineStats, RepositorySnapshot,
-};
+use crate::repository::{ChangeGroup, FileChange, LineStats, RepositorySnapshot};
 use crate::workspace::WorkspaceView;
-use crate::workspace::labels::{diff_path, file_status_trailing, total_line_stats};
+use crate::workspace::labels::{file_status_trailing, total_line_stats};
 
 #[derive(Default)]
 pub struct FileList {
-    source: FileListSource,
-}
-
-#[derive(Default)]
-enum FileListSource {
-    #[default]
-    Empty,
-    Worktree(WorktreeFiles),
-    Commit(Rc<CommitDetails>),
+    worktree: Option<WorktreeFiles>,
 }
 
 struct WorktreeFiles {
@@ -42,11 +30,7 @@ struct WorktreeFiles {
 
 impl FileList {
     pub fn new(repository: Rc<RepositorySnapshot>, owner: WeakEntity<WorkspaceView>) -> Self {
-        Self { source: FileListSource::Worktree(WorktreeFiles::new(repository, owner)) }
-    }
-
-    pub fn from_commit(details: Rc<CommitDetails>) -> Self {
-        Self { source: FileListSource::Commit(details) }
+        Self { worktree: Some(WorktreeFiles::new(repository, owner)) }
     }
 
     pub fn state(window: &mut Window, cx: &mut App) -> Entity<ListState<Self>> {
@@ -55,34 +39,16 @@ impl FileList {
         list
     }
 
-    fn worktree(&self) -> Option<&WorktreeFiles> {
-        match &self.source {
-            FileListSource::Worktree(files) => Some(files),
-            _ => None,
-        }
-    }
-
     fn section(&self, ix: usize) -> &[FileChange] {
-        self.worktree().map_or(&[], |files| files.section(ix))
+        self.worktree.as_ref().map_or(&[], |files| files.section(ix))
     }
 
     pub fn file(&self, ix: IndexPath) -> Option<&FileChange> {
         self.section(ix.section).get(ix.row)
     }
 
-    fn committed_files(&self, section: usize) -> &[CommitFile] {
-        match &self.source {
-            FileListSource::Commit(details) if section == 0 => details.files(),
-            _ => &[],
-        }
-    }
-
-    fn committed_file(&self, ix: IndexPath) -> Option<&CommitFile> {
-        self.committed_files(ix.section).get(ix.row)
-    }
-
     pub fn file_position(&self, file: &FileChange) -> Option<(usize, usize)> {
-        let files = self.worktree()?;
+        let files = self.worktree.as_ref()?;
         let section = change_section(file.group());
         let index = self.index_for_path_in_section(file.path(), section)?;
         if self.file(index) != Some(file) {
@@ -93,7 +59,7 @@ impl FileList {
     }
 
     pub fn index_at(&self, position: usize) -> IndexPath {
-        let Some(files) = self.worktree() else { return IndexPath::new(position) };
+        let Some(files) = self.worktree.as_ref() else { return IndexPath::new(position) };
         let staged_count = files.staged_count;
         if position < staged_count {
             IndexPath::new(position)
@@ -145,14 +111,11 @@ impl ListDelegate for FileList {
     type Item = ListItem;
 
     fn sections_count(&self, _: &App) -> usize {
-        if self.worktree().is_some() { 2 } else { 1 }
+        if self.worktree.is_some() { 2 } else { 1 }
     }
 
     fn items_count(&self, section: usize, _: &App) -> usize {
-        match self.worktree() {
-            Some(files) => files.section(section).len(),
-            None => self.committed_files(section).len(),
-        }
+        self.section(section).len()
     }
 
     fn render_section_header(
@@ -161,7 +124,7 @@ impl ListDelegate for FileList {
         _: &mut Window,
         cx: &mut Context<ListState<Self>>,
     ) -> Option<impl IntoElement> {
-        self.worktree()?;
+        self.worktree.as_ref()?;
         let label = if section == 0 { i18n::staged() } else { i18n::unstaged() };
         Some(
             h_flex().h_7().px_3().gap_1p5().text_sm().font_semibold().child(label).child(
@@ -179,18 +142,11 @@ impl ListDelegate for FileList {
         _: &mut Window,
         cx: &mut Context<ListState<Self>>,
     ) -> Option<Self::Item> {
-        if let Some(file) = self.committed_file(ix) {
-            return Some(render_committed_file(file, cx));
-        }
-        let files = self.worktree()?;
+        let files = self.worktree.as_ref()?;
         Some(files.render_file(files.section(ix.section).get(ix.row)?, cx))
     }
 
     fn item_accessibility_label(&self, ix: IndexPath, _: &App) -> Option<SharedString> {
-        if let Some(file) = self.committed_file(ix) {
-            let path = diff_path(file.path(), file.previous_path());
-            return Some(commit_file_label(path.as_str(), file));
-        }
         let file = self.file(ix)?;
         let group =
             if file.group() == ChangeGroup::Staged { i18n::staged() } else { i18n::unstaged() };
@@ -295,30 +251,6 @@ fn file_row(
     content: impl FnOnce(Div) -> Div,
 ) -> ListItem {
     compact_row(id, |row| content(row).child(file_status_trailing(status, cx)))
-}
-
-fn render_committed_file(file: &CommitFile, cx: &App) -> ListItem {
-    let path = diff_path(file.path(), file.previous_path());
-    let tooltip = commit_file_label(path.as_str(), file);
-    let id = SharedString::from(format!("{:?}:{:?}", file.previous_path(), file.path()));
-    file_row(id, file.status(), cx, |row| {
-        row.child(
-            v_flex().flex_1().min_w_0().child(
-                div()
-                    .id("history-row-title")
-                    .truncate()
-                    .text_ellipsis_start()
-                    .text_sm()
-                    .child(path)
-                    .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx)),
-            ),
-        )
-    })
-}
-
-fn commit_file_label(path: impl AsRef<str>, file: &CommitFile) -> SharedString {
-    let path = path.as_ref();
-    format!("{path}, {}", i18n::status(file.status_label())).into()
 }
 
 pub fn file_list_header(
