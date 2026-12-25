@@ -23,44 +23,25 @@ gpui-kit = { version = "1.1", default-features = false, features = [
     "component",
     "gpui-fast",
     "profiler",
-    "tree-sitter",
-    "tree-sitter-astro",
     "tree-sitter-bash",
-    "tree-sitter-c",
     "tree-sitter-cmake",
     "tree-sitter-cpp",
     "tree-sitter-csharp",
     "tree-sitter-css",
-    "tree-sitter-diff",
-    "tree-sitter-ejs",
-    "tree-sitter-elixir",
-    "tree-sitter-erb",
     "tree-sitter-go",
-    "tree-sitter-graphql",
     "tree-sitter-html",
     "tree-sitter-java",
     "tree-sitter-javascript",
     "tree-sitter-jsdoc",
-    "tree-sitter-kotlin",
-    "tree-sitter-languages",
-    "tree-sitter-lua",
     "tree-sitter-make",
     "tree-sitter-markdown",
-    "tree-sitter-markdown-inline",
-    "tree-sitter-php",
-    "tree-sitter-proto",
     "tree-sitter-python",
-    "tree-sitter-ruby",
     "tree-sitter-rust",
-    "tree-sitter-scala",
     "tree-sitter-sql",
-    "tree-sitter-svelte",
-    "tree-sitter-swift",
     "tree-sitter-toml",
     "tree-sitter-tsx",
     "tree-sitter-typescript",
     "tree-sitter-yaml",
-    "tree-sitter-zig",
 ] }
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
 jiff = "1.1"
@@ -77,3 +58,5 @@ debug = 0
 lto = true
 codegen-units = 1
 panic = "abort"
+opt-level = "z"
+strip = true

@@ -28,6 +28,15 @@ pub fn no_loaded_matches() -> &'static str {
     }
 }
 
+pub fn folded_graph_lanes() -> &'static str {
+    match Language::current() {
+        Language::Chinese => "空心节点和斜虚线表示部分分支连线已折叠。选择左侧的引用可缩小范围。",
+        Language::English => {
+            "Hollow nodes and diagonal dashes indicate folded branch lines. Select a ref to narrow the graph."
+        },
+    }
+}
+
 pub fn reading_worktrees() -> &'static str {
     match Language::current() {
         Language::Chinese => "正在读取工作树…",
