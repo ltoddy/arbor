@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 
 use crate::i18n;
-use crate::repository::{ChangeGroup, FileChange, LineStats, RepositorySnapshot};
+use crate::repository::{ChangeGroup, ChangeLineTotals, FileChange, LineStats, RepositorySnapshot};
 use crate::workspace::WorkspaceView;
 use crate::workspace::labels::{file_status_trailing, total_line_stats};
 
@@ -73,6 +73,7 @@ impl FileArrival {
 struct WorktreeFiles {
     repository: Rc<RepositorySnapshot>,
     staged_count: usize,
+    line_totals: Option<ChangeLineTotals>,
     owner: WeakEntity<WorkspaceView>,
 }
 
@@ -86,6 +87,19 @@ impl FileList {
             self.clear_arrival();
         }
         self.worktree = Some(WorktreeFiles::new(repository, owner));
+    }
+
+    pub fn line_total(&self) -> Option<LineStats> {
+        self.worktree.as_ref()?.line_totals.map(ChangeLineTotals::total)
+    }
+
+    pub fn set_line_totals(&mut self, totals: Option<ChangeLineTotals>) -> bool {
+        let Some(files) = &mut self.worktree else { return false };
+        if files.line_totals == totals {
+            return false;
+        }
+        files.line_totals = totals;
+        true
     }
 
     pub fn show_arrival(&mut self, path: PathBuf, group: ChangeGroup, cx: &App) {
@@ -193,15 +207,34 @@ impl ListDelegate for FileList {
         _: &mut Window,
         cx: &mut Context<ListState<Self>>,
     ) -> Option<impl IntoElement> {
-        self.worktree.as_ref()?;
-        let label = if section == 0 { i18n::staged() } else { i18n::unstaged() };
+        let files = self.worktree.as_ref()?;
+        let (group, label, totals_id) = match section {
+            0 => (ChangeGroup::Staged, i18n::staged(), "staged-line-totals"),
+            1 => (ChangeGroup::Unstaged, i18n::unstaged(), "unstaged-line-totals"),
+            _ => return None,
+        };
         Some(
-            h_flex().h_7().px_3().gap_1p5().text_sm().font_semibold().child(label).child(
-                div()
-                    .text_color(cx.theme().muted_foreground)
-                    .font_normal()
-                    .child(self.section(section).len().to_string()),
-            ),
+            h_flex()
+                .w_full()
+                .h_7()
+                .px_3()
+                .gap_1p5()
+                .text_sm()
+                .child(div().flex_shrink_0().font_semibold().child(label))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(cx.theme().muted_foreground)
+                        .font_normal()
+                        .child(files.section(section).len().to_string()),
+                )
+                .children(
+                    files
+                        .line_totals
+                        .map(|totals| total_line_stats(totals_id, totals.for_group(group), cx)),
+                ),
         )
     }
 
@@ -248,7 +281,7 @@ impl WorktreeFiles {
     fn new(repository: Rc<RepositorySnapshot>, owner: WeakEntity<WorkspaceView>) -> Self {
         let staged_count =
             repository.changes().partition_point(|file| file.group() == ChangeGroup::Staged);
-        Self { repository, staged_count, owner }
+        Self { repository, staged_count, line_totals: None, owner }
     }
 
     fn section(&self, ix: usize) -> &[FileChange] {

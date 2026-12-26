@@ -1,14 +1,19 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use git2::{Delta, Diff, DiffDelta, DiffFindOptions, DiffOptions, ErrorCode, FileMode, Oid};
+use git2::{
+    Delta, Diff, DiffDelta, DiffFindOptions, DiffOptions, ErrorCode, FileMode, Index,
+    IndexEntryExtendedFlag, ObjectType, Oid,
+};
 
-use crate::repository::git_worktree::IndexIdentity;
+use crate::repository::change_diff::{
+    PATCH_CONTEXT_LINES, ReadDiffError, find_renames, patch_options, read_diff,
+};
 use crate::repository::worktree::diff_bundle::{
     DISPLAY_CONTEXT_LINES, DiffBundle, FileDiff, MAX_DIFF_FILE_BYTES, PatchSource,
 };
 use crate::repository::worktree::{
-    BranchKind, LineStats, PATCH_CONTEXT_LINES, RepositoryError, Worktree, delta_path, status_label,
+    BranchKind, LineStats, RepositoryError, Worktree, delta_path, status_label,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -48,8 +53,8 @@ impl RepositorySnapshot {
         self.head_id
     }
 
-    pub fn index_identity(&self) -> IndexIdentity {
-        self.index_identity
+    pub fn commit_state(&self) -> CommitState {
+        CommitState::new(self.branch.clone(), self.head_id, self.index_identity)
     }
 
     pub fn changes(&self) -> &[FileChange] {
@@ -57,10 +62,83 @@ impl RepositorySnapshot {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct IndexIdentity(Oid);
+
+impl IndexIdentity {
+    fn new(digest: Oid) -> Self {
+        Self(digest)
+    }
+
+    fn from_index(index: &Index) -> Result<Self, git2::Error> {
+        const STAGE_MASK: u16 = 0x3000;
+        let flags = IndexEntryExtendedFlag::INTENT_TO_ADD | IndexEntryExtendedFlag::SKIP_WORKTREE;
+        let mut bytes = Vec::new();
+        for entry in index.iter() {
+            bytes.extend_from_slice(&(entry.flags & STAGE_MASK).to_be_bytes());
+            bytes.extend_from_slice(&(entry.flags_extended & flags.bits()).to_be_bytes());
+            bytes.extend_from_slice(&entry.mode.to_be_bytes());
+            bytes.extend_from_slice(entry.id.as_bytes());
+            bytes.extend_from_slice(&entry.path);
+            bytes.push(0);
+        }
+        Oid::hash_object(ObjectType::Blob, &bytes).map(Self::new)
+    }
+}
+
+#[derive(Debug)]
+pub struct CommitState {
+    branch: BranchKind,
+    head_id: Option<Oid>,
+    index_identity: IndexIdentity,
+}
+
+impl CommitState {
+    fn new(branch: BranchKind, head_id: Option<Oid>, index_identity: IndexIdentity) -> Self {
+        Self { branch, head_id, index_identity }
+    }
+
+    pub fn branch(&self) -> &BranchKind {
+        &self.branch
+    }
+
+    pub fn head_id(&self) -> Option<Oid> {
+        self.head_id
+    }
+
+    pub fn matches_index(&self, index: &Index) -> Result<bool, git2::Error> {
+        IndexIdentity::from_index(index).map(|identity| identity == self.index_identity)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ChangeGroup {
     Staged,
     Unstaged,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChangeLineTotals {
+    staged: LineStats,
+    unstaged: LineStats,
+    total: LineStats,
+}
+
+impl ChangeLineTotals {
+    fn new(staged: LineStats, unstaged: LineStats) -> Self {
+        Self { staged, unstaged, total: staged.plus(unstaged) }
+    }
+
+    pub fn for_group(self, group: ChangeGroup) -> LineStats {
+        match group {
+            ChangeGroup::Staged => self.staged,
+            ChangeGroup::Unstaged => self.unstaged,
+        }
+    }
+
+    pub fn total(self) -> LineStats {
+        self.total
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,11 +202,21 @@ impl FileChange {
 }
 
 impl Worktree {
+    #[allow(dead_code, reason = "compatibility for callers that only need the combined total")]
     pub fn snapshot_with_line_totals_until(
         &self,
         publish: impl FnOnce(RepositorySnapshot),
         cancelled: impl FnMut() -> bool,
     ) -> Result<Option<LineStats>, RepositoryError> {
+        self.snapshot_with_change_line_totals_until(publish, cancelled)
+            .map(|totals| totals.map(ChangeLineTotals::total))
+    }
+
+    pub fn snapshot_with_change_line_totals_until(
+        &self,
+        publish: impl FnOnce(RepositorySnapshot),
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Option<ChangeLineTotals>, RepositoryError> {
         let head = self
             .repository
             .find_reference("HEAD")
@@ -167,7 +255,13 @@ impl Worktree {
             index_identity,
             changes,
         ));
-        self.diff_line_totals(&[&staged, &unstaged], cancelled)
+        let Some(staged) = self.diff_line_totals(&staged, &mut cancelled)? else {
+            return Ok(None);
+        };
+        let Some(unstaged) = self.diff_line_totals(&unstaged, cancelled)? else {
+            return Ok(None);
+        };
+        Ok(Some(ChangeLineTotals::new(staged, unstaged)))
     }
 
     fn snapshot_changes(staged: &Diff<'_>, unstaged: &Diff<'_>) -> Vec<FileChange> {
@@ -326,39 +420,19 @@ impl Worktree {
         change: &FileChange,
         context_lines: u32,
     ) -> Result<Diff<'_>, git2::Error> {
-        let mut options = DiffOptions::new();
-        options
-            .context_lines(context_lines)
-            .max_size(MAX_DIFF_FILE_BYTES)
-            .update_index(false)
-            .include_typechange(true)
-            .disable_pathspec_match(true)
-            .old_prefix("a/")?
-            .new_prefix("b/")?
-            .pathspec(change.path())?;
-        if let Some(previous_path) = change.previous_path() {
-            options.pathspec(previous_path)?;
+        let mut options = patch_options(context_lines, Some(change.path()))?;
+        options.max_size(MAX_DIFF_FILE_BYTES);
+        if change.group() == ChangeGroup::Unstaged {
+            options.include_unreadable(true);
         }
-        let mut diff = match change.group() {
-            ChangeGroup::Staged => {
-                let tree = match self.repository.head() {
-                    Ok(head) => Some(head.peel_to_tree()?),
-                    Err(error) if error.code() == ErrorCode::UnbornBranch => None,
-                    Err(error) => return Err(error),
-                };
-                self.repository.diff_tree_to_index(tree.as_ref(), None, Some(&mut options))?
-            },
-            ChangeGroup::Unstaged => {
-                options
-                    .recurse_untracked_dirs(true)
-                    .show_untracked_content(true)
-                    .include_unreadable(true);
-                self.repository.diff_index_to_workdir(None, Some(&mut options))?
-            },
-        };
-        if change.previous_path().is_some() {
-            let mut find = DiffFindOptions::new();
-            diff.find_similar(Some(find.renames(true).for_untracked(true)))?;
+        let previous_path = change.previous_path();
+        if let Some(path) = previous_path {
+            options.pathspec(path)?;
+        }
+        let mut diff = read_diff(&self.repository, None, change.group(), &mut options)
+            .map_err(ReadDiffError::into_source)?;
+        if previous_path.is_some() {
+            find_renames(&mut diff)?;
         }
         Ok(diff)
     }

@@ -6,7 +6,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, h_flex};
 use gpui_kit::{
     AppContext as _, Context, Div, InteractiveElement as _, ParentElement as _, ScrollStrategy,
-    StatefulInteractiveElement as _, Styled as _, Window, div,
+    StatefulInteractiveElement as _, Styled as _, Task, Window, div,
 };
 
 use crate::i18n;
@@ -18,25 +18,40 @@ use crate::workspace::history::{HistoryView, ancestors, messages};
 pub enum Paging {
     #[default]
     Idle,
-    Refreshing,
-    Available,
-    Loading,
+    Refreshing {
+        _task: Task<()>,
+    },
+    Available(History),
+    Loading {
+        _task: Task<()>,
+    },
     Exhausted,
     RefreshFailed(String),
-    PageFailed(String),
+    PageFailed {
+        history: History,
+        error: String,
+    },
 }
 
 impl Paging {
-    fn ready(has_more: bool) -> Self {
-        if has_more { Self::Available } else { Self::Exhausted }
+    fn refreshing(task: Task<()>) -> Self {
+        Self::Refreshing { _task: task }
+    }
+
+    fn loading(task: Task<()>) -> Self {
+        Self::Loading { _task: task }
+    }
+
+    fn ready(history: History, has_more: bool) -> Self {
+        if has_more { Self::Available(history) } else { Self::Exhausted }
     }
 
     fn refresh_failed(error: RepositoryError) -> Self {
         Self::RefreshFailed(error.to_string())
     }
 
-    fn page_failed(error: RepositoryError) -> Self {
-        Self::PageFailed(error.to_string())
+    fn page_failed(history: History, error: RepositoryError) -> Self {
+        Self::PageFailed { history, error: error.to_string() }
     }
 }
 
@@ -65,12 +80,10 @@ impl HistoryView {
         let generation = self.history_generation;
         let depth = self.history_commits.len();
         let selected = self.selected_commit;
-        self.history_task = None;
-        self.history = None;
-        self.paging = Paging::Refreshing;
+        self.paging = Paging::default();
         self.sync_prefetch(cx);
         let open = cx.background_spawn(async move { Worktree::open(root) });
-        self.history_task = Some(cx.spawn_in(window, async move |this, cx| {
+        self.paging = Paging::refreshing(cx.spawn_in(window, async move |this, cx| {
             let result = async {
                 let mut history = open.await?.commit_history().await?;
                 let (mut commits, mut has_more) = history.next_page().await?;
@@ -93,7 +106,6 @@ impl HistoryView {
                 if generation != view.history_generation {
                     return;
                 }
-                view.history_task = None;
                 match result {
                     Ok((history, commits, has_more)) => {
                         view.install_history(history, commits, has_more, window, cx);
@@ -130,8 +142,7 @@ impl HistoryView {
         let refs_changed = self.history_refs.as_deref() != Some(history.refs());
         self.history_refs = Some(history.refs().to_vec());
         self.history_commits = commits;
-        self.history = has_more.then_some(history);
-        self.paging = Paging::ready(has_more);
+        self.paging = Paging::ready(history, has_more);
         self.filter_refs(cx);
         self.update_commits(update, window, cx);
         if refs_changed || self.commit_branches.as_ref().is_some_and(Result::is_err) {
@@ -156,51 +167,47 @@ impl HistoryView {
 
     fn is_prefetch_enabled(&self, cx: &Context<Self>) -> bool {
         self.tab == 0
-            && matches!(self.paging, Paging::Available)
+            && matches!(self.paging, Paging::Available(_))
             && self.selected_ref.is_none()
             && self.commit_search.read(cx).value().trim().is_empty()
     }
 
     fn load_older(&mut self, window: &Window, cx: &mut Context<Self>) {
-        match self.paging {
-            Paging::RefreshFailed(_) => {
+        let paging = std::mem::take(&mut self.paging);
+        let mut history = match paging {
+            Paging::Available(history) | Paging::PageFailed { history, .. }
+                if history.is_resumable() =>
+            {
+                history
+            },
+            Paging::Available(_) | Paging::PageFailed { .. } | Paging::RefreshFailed(_) => {
+                self.paging = paging;
                 if let Some(root) = self.root.clone() {
                     self.start_history(root, window, cx);
                 }
                 return;
             },
-            Paging::Available | Paging::PageFailed(_) => {},
-            _ => return,
-        }
-        let Some(mut history) = self.history.take() else { return };
-        if !history.is_resumable() {
-            if let Some(root) = self.root.clone() {
-                self.start_history(root, window, cx);
-            }
-            return;
-        }
-        self.paging = Paging::Loading;
+            _ => {
+                self.paging = paging;
+                return;
+            },
+        };
         self.sync_prefetch(cx);
         let generation = self.history_generation;
-        self.history_task = Some(cx.spawn_in(window, async move |this, cx| {
+        self.paging = Paging::loading(cx.spawn_in(window, async move |this, cx| {
             let result = history.next_page().await;
             let _ = this.update_in(cx, |view, window, cx| {
                 if view.history_generation != generation {
                     return;
                 }
-                view.history_task = None;
                 match result {
                     Ok((page, has_more)) => {
                         let start = view.history_commits.len();
                         view.history_commits.extend(page);
-                        view.history = has_more.then_some(history);
-                        view.paging = Paging::ready(has_more);
+                        view.paging = Paging::ready(history, has_more);
                         view.update_commits(CommitUpdate::append(start), window, cx);
                     },
-                    Err(error) => {
-                        view.history = Some(history);
-                        view.paging = Paging::page_failed(error);
-                    },
+                    Err(error) => view.paging = Paging::page_failed(history, error),
                 }
                 cx.notify();
             });
@@ -222,17 +229,7 @@ impl HistoryView {
             .and_then(|key| refs.iter().find(|entry| key.matches(entry)).map(RefEntry::id));
         let reachable = tip.map(|id| ancestors(&self.history_commits, id));
         let exhausted = matches!(self.paging, Paging::Exhausted);
-        let empty = if !exhausted {
-            if tip.is_some() && query.is_empty() {
-                i18n::no_loaded_commits()
-            } else {
-                messages::no_loaded_matches()
-            }
-        } else if !query.is_empty() || tip.is_some() {
-            i18n::no_matching_commits()
-        } else {
-            i18n::no_commits_yet()
-        };
+        let empty = self.empty_commit_message(!query.is_empty(), tip.is_some());
         let keep_scroll = matches!(update, CommitUpdate::Replace | CommitUpdate::Append(_));
         let selected = self.commits.update(cx, |list, cx| {
             let previous_first = list.delegate().first_index().is_some();
@@ -302,17 +299,14 @@ impl HistoryView {
 
     pub fn render_paging(&self, cx: &Context<Self>) -> Div {
         let (label, disabled, error) = match &self.paging {
-            Paging::Available => (messages::load_older(), false, None),
-            Paging::Loading => (messages::reading_older(), true, None),
+            Paging::Available(_) => (messages::load_older(), false, None),
+            Paging::Loading { .. } => (messages::reading_older(), true, None),
             Paging::RefreshFailed(error) => {
                 (messages::retry(), false, Some(i18n::couldnt_read_history(error)))
             },
-            Paging::PageFailed(error) => {
-                let label = if self.history.as_ref().is_some_and(History::is_resumable) {
-                    messages::retry()
-                } else {
-                    i18n::refresh()
-                };
+            Paging::PageFailed { history, error } => {
+                let label =
+                    if history.is_resumable() { messages::retry() } else { i18n::refresh() };
                 (label, false, Some(messages::couldnt_read_older(error.as_str())))
             },
             _ => return div(),

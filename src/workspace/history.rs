@@ -29,7 +29,7 @@ use self::refs::{RefKey, RefTree};
 use self::rows::{DockList, Rows, new_list};
 use self::worktrees::Worktrees;
 use crate::repository::{
-    CommitDetails, CommitEntry, CommitFile, History, LineStats, RefEntry, RepositoryError, Worktree,
+    CommitDetails, CommitEntry, CommitFile, LineStats, RefEntry, RepositoryError, Worktree,
 };
 use crate::workspace::file_list::file_list_note;
 use crate::{i18n, theme};
@@ -100,7 +100,6 @@ pub struct HistoryView {
     log_split: Entity<ResizableState>,
     details_split: Entity<ResizableState>,
     root: Option<PathBuf>,
-    history: Option<History>,
     history_refs: Option<Vec<RefEntry>>,
     history_commits: Vec<CommitEntry>,
     paging: Paging,
@@ -118,7 +117,6 @@ pub struct HistoryView {
     worktrees: Worktrees,
     history_generation: u64,
     detail_generation: u64,
-    history_task: Option<Task<()>>,
     detail_task: Option<DetailTask>,
     _subscriptions: Vec<Subscription>,
 }
@@ -189,7 +187,6 @@ impl HistoryView {
             log_split: cx.new(|_| ResizableState::default()),
             details_split: cx.new(|_| ResizableState::default()),
             root: None,
-            history: None,
             history_refs: None,
             history_commits: Vec::new(),
             paging: Paging::default(),
@@ -207,7 +204,6 @@ impl HistoryView {
             worktrees: Worktrees::new(worktrees),
             history_generation: 0,
             detail_generation: 0,
-            history_task: None,
             detail_task: None,
             _subscriptions: subscriptions,
         }
@@ -245,12 +241,7 @@ impl HistoryView {
             let searched = !self.commit_search.read(cx).value().trim().is_empty();
             let scoped = self.selected_ref.is_some();
             let exhausted = matches!(self.paging, Paging::Exhausted);
-            let empty = match (exhausted, searched, scoped) {
-                (true, false, false) => i18n::no_commits_yet(),
-                (true, _, _) => i18n::no_matching_commits(),
-                (false, false, true) => i18n::no_loaded_commits(),
-                _ => messages::no_loaded_matches(),
-            };
+            let empty = self.empty_commit_message(searched, scoped);
             self.commits.update(cx, |list, _| {
                 let mut delegate = DockList::new([], empty);
                 delegate.append_commits(&self.history_commits, refs);
@@ -291,6 +282,15 @@ impl HistoryView {
 
     fn filter_commits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.update_commits(CommitUpdate::Filter, window, cx);
+    }
+
+    fn empty_commit_message(&self, searched: bool, scoped: bool) -> &'static str {
+        match (matches!(self.paging, Paging::Exhausted), searched, scoped) {
+            (true, false, false) => i18n::no_commits_yet(),
+            (true, _, _) => i18n::no_matching_commits(),
+            (false, false, true) => i18n::no_loaded_commits(),
+            _ => messages::no_loaded_matches(),
+        }
     }
 
     fn reset_details(&mut self, id: Option<Oid>) {
@@ -467,13 +467,14 @@ impl HistoryView {
 
 impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let refreshing = matches!(self.paging, Paging::Refreshing { .. });
         let body = if self.root.is_none() {
             file_list_note(SharedString::new_static(i18n::open_history_hint()), cx)
         } else if self.tab == 1 {
             self.render_worktrees(window, cx)
         } else if self.history_refs.is_some() {
             self.render_log(window, cx)
-        } else if matches!(self.paging, Paging::Refreshing) {
+        } else if refreshing {
             file_list_note(SharedString::new_static(i18n::reading_history()), cx)
         } else {
             self.render_paging(cx)
@@ -504,17 +505,14 @@ impl Render for HistoryView {
                                 cx,
                             )),
                     )
-                    .children(
-                        (self.tab == 0
-                            && self.history_refs.is_some()
-                            && matches!(self.paging, Paging::Refreshing))
-                        .then(|| {
+                    .children((self.tab == 0 && self.history_refs.is_some() && refreshing).then(
+                        || {
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(i18n::refreshing())
-                        }),
-                    ),
+                        },
+                    )),
             )
             .child(body)
     }

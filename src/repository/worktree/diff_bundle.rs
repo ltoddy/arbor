@@ -6,6 +6,7 @@ use std::sync::Arc;
 use git2::{Delta, Diff, DiffDelta, FileMode, ObjectType, Oid, Patch, Repository};
 use gpui_kit::component::diff::{DiffFile, DiffParseOptions};
 
+use crate::repository::change_diff::print_patch;
 use crate::repository::worktree::{ImageDiff, RepositoryError};
 
 pub const DISPLAY_CONTEXT_LINES: u32 = 1_000_000;
@@ -495,23 +496,16 @@ impl BoundedPatch {
     fn print(patch: &mut Patch<'_>) -> Result<Self, git2::Error> {
         let mut output = Self::default();
         let mut rows = 0;
-        let result = patch.print(&mut |_, _, line| {
-            let origin = line.origin();
-            let prefix = matches!(origin, ' ' | '-' | '+');
-            let size = output
-                .bytes
-                .len()
-                .saturating_add(line.content().len())
-                .saturating_add(usize::from(prefix));
+        let result = print_patch(patch, |prefix, content| {
+            let size =
+                output.bytes.len().saturating_add(content.len()).saturating_add(prefix.len());
             rows += 1;
             if size > FULL_PATCH_BYTES || rows > FULL_PATCH_ROWS {
                 output.truncated = true;
                 return false;
             }
-            if prefix {
-                output.bytes.push(origin as u8);
-            }
-            output.bytes.extend_from_slice(line.content());
+            output.bytes.extend_from_slice(prefix);
+            output.bytes.extend_from_slice(content);
             if size <= PREVIEW_BYTES && rows <= PREVIEW_ROWS {
                 output.preview_end = size;
             }

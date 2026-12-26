@@ -33,8 +33,8 @@ use self::history::{HistoryEvent, HistoryView};
 use self::labels::branch_label;
 use crate::i18n;
 use crate::repository::{
-    BranchKind, ChangeGroup, CommandError, CommitFile, DiffAction, FileChange, FileDiff,
-    GitWorktree, ImageDiff, LineStats, RepositoryError, RepositorySnapshot, RepositoryWatch,
+    BranchKind, ChangeGroup, ChangeLineTotals, CommandError, CommitFile, DiffAction, FileChange,
+    FileDiff, GitWorktree, ImageDiff, RepositoryError, RepositorySnapshot, RepositoryWatch,
     WatchChanges, Worktree,
 };
 use crate::settings::{self, OpenSettings};
@@ -65,7 +65,7 @@ impl PreparedFileDiff {
 impl From<FileDiff> for PreparedFileDiff {
     fn from(diff: FileDiff) -> Self {
         match diff {
-            FileDiff::Text(bundle) => Self::Text(DiffView::prepare(bundle)),
+            FileDiff::Text(bundle) => Self::Text(PreparedDiff::new(bundle)),
             FileDiff::Images(images) => Self::Images(images),
         }
     }
@@ -99,7 +99,6 @@ pub struct WorkspaceView {
     pending_refresh: Option<WatchChanges>,
     stats_generation: u64,
     stats_lifetime: Option<async_channel::Receiver<()>>,
-    line_totals: Option<LineStats>,
     commit_diffs: CommitDiffCache,
     commit_diff_generation: u64,
     watch_task: Option<Task<()>>,
@@ -241,7 +240,6 @@ impl WorkspaceView {
             pending_refresh: None,
             stats_generation: 0,
             stats_lifetime: None,
-            line_totals: None,
             commit_diffs: CommitDiffCache::default(),
             commit_diff_generation: 0,
             watch_task: None,
@@ -470,8 +468,8 @@ impl WorkspaceView {
         if changes.invalidates_historical_diff() {
             self.invalidate_commit_diffs();
         }
-        if changes.has_worktree_change() && self.stats_lifetime.take().is_some() {
-            self.stats_generation += 1;
+        if changes.has_worktree_change() {
+            self.invalidate_line_totals(cx);
         }
         self.pending_refresh.get_or_insert_with(WatchChanges::default).merge(changes);
         self.notify_workspace_changed(cx);
@@ -545,6 +543,25 @@ impl WorkspaceView {
         }
     }
 
+    fn invalidate_line_totals(&mut self, cx: &mut Context<Self>) {
+        self.stats_generation += 1;
+        self.stats_lifetime = None;
+        self.set_line_totals(None, cx);
+    }
+
+    fn set_line_totals(&self, totals: Option<ChangeLineTotals>, cx: &mut Context<Self>) {
+        let changed = self.files.update(cx, |list, cx| {
+            let changed = list.delegate_mut().set_line_totals(totals);
+            if changed {
+                cx.notify();
+            }
+            changed
+        });
+        if changed {
+            cx.notify();
+        }
+    }
+
     fn read_snapshot(
         &mut self,
         root: impl Into<PathBuf>,
@@ -553,15 +570,14 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         let root = root.into();
-        self.stats_generation += 1;
+        self.invalidate_line_totals(cx);
         let generation = self.stats_generation;
-        self.line_totals = None;
         let (send, snapshots) = async_channel::bounded(1);
         let (cancelled, lifetime) = async_channel::bounded(1);
         self.stats_lifetime = Some(lifetime);
         let started = std::time::Instant::now();
         let totals = cx.background_spawn(async move {
-            Worktree::open(&root)?.snapshot_with_line_totals_until(
+            Worktree::open(&root)?.snapshot_with_change_line_totals_until(
                 |snapshot| {
                     trace_git_phase("worktree-file-list", started);
                     let _ = send.try_send(snapshot);
@@ -587,8 +603,7 @@ impl WorkspaceView {
                             let _ = this.update_in(cx, |this, _, cx| {
                                 if this.stats_generation == generation {
                                     this.stats_lifetime = None;
-                                    this.line_totals = totals.ok().flatten();
-                                    cx.notify();
+                                    this.set_line_totals(totals.ok().flatten(), cx);
                                 }
                             });
                         })
@@ -644,6 +659,9 @@ impl WorkspaceView {
     ) {
         let path = path.into();
         self.repository_error = None;
+        if matches!(origin, OpenOrigin::Refresh) {
+            self.invalidate_line_totals(cx);
+        }
         let executor = cx.background_executor().clone();
         let discover = cx.background_spawn(async move {
             let worktree = match origin {
@@ -918,7 +936,7 @@ impl WorkspaceView {
                 return None;
             };
             (!bundle.files().is_empty() && bundle.fingerprint().is_some())
-                .then(|| DiffView::prepare(bundle))
+                .then(|| PreparedDiff::new(bundle))
         });
         self.read_patch(read, window, cx, move |this, prepared, window, cx| {
             if let Some(prepared) = prepared
@@ -1151,9 +1169,10 @@ impl WorkspaceView {
                 file_list_header(
                     i18n::commit(),
                     self.opening.is_none().then(|| i18n::changes_count(count)),
-                    self.line_totals
-                        .filter(|_| count > 0)
-                        .map(|totals| ("changes-line-totals", totals)),
+                    (count > 0)
+                        .then(|| self.files.read(cx).delegate().line_total())
+                        .flatten()
+                        .map(|total| ("changes-line-totals", total)),
                     cx,
                 )
                 .py_1p5()

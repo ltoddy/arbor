@@ -4,11 +4,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
-use git2::{
-    DiffFindOptions, DiffOptions, ErrorCode, Index, IndexEntryExtendedFlag, Patch, Repository,
-};
+use git2::{Index, IndexEntryExtendedFlag, Patch, Repository};
 
 use crate::i18n;
+use crate::repository::change_diff::{
+    PATCH_CONTEXT_LINES, ReadDiffError, find_renames, patch_options, print_patch, read_diff,
+};
 use crate::repository::patch::{DiffPatch, PatchDirection, PatchScope};
 use crate::repository::worktree::ChangeGroup;
 
@@ -46,14 +47,78 @@ impl DiffRequest {
 
     pub fn execute(&self) -> Result<()> {
         let _guard = GIT_WRITE.lock().map_err(|_| GitOperationError::write_lock_poisoned())?;
-        execute(
-            &self.directory,
+        self.apply()
+    }
+
+    fn checked_patch(
+        &self,
+        repository: &Repository,
+        index: &mut Index,
+        root: impl AsRef<Path>,
+        stale: impl FnOnce() -> GitOperationError,
+    ) -> Result<()> {
+        let root = root.as_ref();
+        let scoped = reload_and_validate(repository, index, root, &self.path, self.action)?;
+        let mut patch = read_file_patch(repository, index, root, &self.path, self.group, scoped)?;
+        if !patch_bytes_match(&mut patch, &self.path, self.patch.as_str())? {
+            return Err(stale());
+        }
+        validate_patch_for_write(
+            repository,
+            index,
+            root,
             &self.path,
-            self.group,
-            self.patch.as_str(),
-            &self.scope,
+            (&patch.delta(), self.patch.as_str()),
             self.action,
         )
+    }
+
+    fn apply(&self) -> Result<()> {
+        if !matches!(
+            (self.group, self.action),
+            (ChangeGroup::Unstaged, DiffAction::Stage | DiffAction::DiscardBlock)
+                | (ChangeGroup::Staged, DiffAction::Unstage)
+        ) {
+            return Err(GitOperationError::invalid_action_group());
+        }
+        if self.action == DiffAction::DiscardBlock && !matches!(self.scope, PatchScope::Block(_)) {
+            return Err(GitOperationError::invalid_discard_scope());
+        }
+        let repository = Repository::discover(&self.directory).map_err(|source| {
+            GitOperationError::git(i18n::discover_repo(), &self.directory, source)
+        })?;
+        let root = repository_root(&repository)?;
+        let mut index = repository
+            .index()
+            .map_err(|source| GitOperationError::git(i18n::open_index(), &root, source))?;
+        self.checked_patch(&repository, &mut index, &root, GitOperationError::stale_diff)?;
+        let model = DiffPatch::parse(self.patch.as_str()).map_err(GitOperationError::from)?;
+        if self.action == DiffAction::DiscardBlock {
+            return discard_block(
+                &repository,
+                &mut index,
+                &root,
+                &self.path,
+                (&model, &self.scope),
+                self.patch.as_str(),
+            );
+        }
+        let direction = if self.action == DiffAction::Stage {
+            PatchDirection::forward()
+        } else {
+            PatchDirection::reverse()
+        };
+        let patch =
+            model.selected_patch(&self.scope, direction).map_err(GitOperationError::from)?;
+        run_apply(&root, patch.as_str(), true)?;
+        self.checked_patch(
+            &repository,
+            &mut index,
+            &root,
+            GitOperationError::diff_changed_before_apply,
+        )?;
+        run_apply(&root, patch.as_str(), false)
+            .map_err(GitOperationError::applying_partial_index_patch)
     }
 }
 
@@ -88,46 +153,25 @@ fn read_file_patch<'repository>(
 ) -> Result<Patch<'repository>> {
     let root = root.as_ref();
     let path = path.as_ref();
-    let mut options = DiffOptions::new();
-    options
-        .update_index(false)
-        .include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .show_untracked_content(true)
-        .include_typechange(true);
-    options
-        .old_prefix("a/")
-        .and_then(|options| options.new_prefix("b/"))
-        .map_err(|source| GitOperationError::git(i18n::read_patch(), path, source))?;
-    if scoped {
-        options
-            .disable_pathspec_match(true)
-            .pathspec(path)
-            .map_err(|source| GitOperationError::git(i18n::read_patch(), path, source))?;
-    }
-    let mut diff = match group {
-        ChangeGroup::Staged => {
-            let tree = match repository.head() {
-                Ok(head) => Some(head.peel_to_tree().map_err(|source| {
-                    GitOperationError::git(i18n::read_head_tree(), root, source)
-                })?),
-                Err(error) if error.code() == ErrorCode::UnbornBranch => None,
-                Err(error) => {
-                    return Err(GitOperationError::git(i18n::read_head(), root, error));
-                },
-            };
-            repository
-                .diff_tree_to_index(tree.as_ref(), Some(index), Some(&mut options))
-                .map_err(|source| GitOperationError::git(i18n::read_staged(), path, source))?
-        },
-        ChangeGroup::Unstaged => repository
-            .diff_index_to_workdir(Some(index), Some(&mut options))
-            .map_err(|source| GitOperationError::git(i18n::read_unstaged(), path, source))?,
-    };
+    let patch_error = |source| GitOperationError::git(i18n::read_patch(), path, source);
+    let mut options =
+        patch_options(PATCH_CONTEXT_LINES, scoped.then_some(path)).map_err(patch_error)?;
+    let mut diff = read_diff(repository, Some(index), group, &mut options).map_err(|error| {
+        let (action, error_path, source) = match error {
+            ReadDiffError::Head(source) => (i18n::read_head(), root, source),
+            ReadDiffError::HeadTree(source) => (i18n::read_head_tree(), root, source),
+            ReadDiffError::Diff(source) => {
+                let action = match group {
+                    ChangeGroup::Staged => i18n::read_staged(),
+                    ChangeGroup::Unstaged => i18n::read_unstaged(),
+                };
+                (action, path, source)
+            },
+        };
+        GitOperationError::git(action, error_path, source)
+    })?;
     if !scoped {
-        let mut find = DiffFindOptions::new();
-        find.renames(true).for_untracked(true);
-        diff.find_similar(Some(&mut find))
+        find_renames(&mut diff)
             .map_err(|source| GitOperationError::git(i18n::find_renames(), path, source))?;
     }
     let mut matches = diff.deltas().enumerate().filter(|(_, delta)| {
@@ -140,68 +184,8 @@ fn read_file_patch<'repository>(
         return Err(GitOperationError::ambiguous_file_changes());
     }
     Patch::from_diff(&diff, ix)
-        .map_err(|source| GitOperationError::git(i18n::read_patch(), path, source))?
+        .map_err(patch_error)?
         .ok_or_else(GitOperationError::patch_unavailable)
-}
-
-fn execute(
-    cwd: impl AsRef<Path>,
-    path: impl AsRef<Path>,
-    group: ChangeGroup,
-    expected_patch: impl AsRef<str>,
-    scope: &PatchScope,
-    action: DiffAction,
-) -> Result<()> {
-    let cwd = cwd.as_ref();
-    let path = path.as_ref();
-    let expected_patch = expected_patch.as_ref();
-    if !matches!(
-        (group, action),
-        (ChangeGroup::Unstaged, DiffAction::Stage | DiffAction::DiscardBlock)
-            | (ChangeGroup::Staged, DiffAction::Unstage)
-    ) {
-        return Err(GitOperationError::invalid_action_group());
-    }
-    if action == DiffAction::DiscardBlock && !matches!(scope, PatchScope::Block(_)) {
-        return Err(GitOperationError::invalid_discard_scope());
-    }
-    let repository = Repository::discover(cwd)
-        .map_err(|source| GitOperationError::git(i18n::discover_repo(), cwd, source))?;
-    let root = repository_root(&repository)?;
-    let mut index = repository
-        .index()
-        .map_err(|source| GitOperationError::git(i18n::open_index(), &root, source))?;
-    let scoped = reload_and_validate(&repository, &mut index, &root, path)?;
-    let mut current = read_file_patch(&repository, &index, &root, path, group, scoped)?;
-    if !patch_bytes_match(&mut current, path, expected_patch)? {
-        return Err(GitOperationError::stale_diff());
-    }
-    validate_patch_for_write(&current.delta(), expected_patch)?;
-    let model = DiffPatch::parse(expected_patch).map_err(GitOperationError::from)?;
-    drop(current);
-    if action == DiffAction::DiscardBlock {
-        return discard_block(
-            &repository,
-            &mut index,
-            &root,
-            path,
-            (&model, scope),
-            expected_patch,
-        );
-    }
-    let direction = if action == DiffAction::Stage {
-        PatchDirection::forward()
-    } else {
-        PatchDirection::reverse()
-    };
-    let patch = model.selected_patch(scope, direction).map_err(GitOperationError::from)?;
-    run_apply(&root, patch.as_str(), true)?;
-    let scoped = reload_and_validate(&repository, &mut index, &root, path)?;
-    let mut latest = read_file_patch(&repository, &index, &root, path, group, scoped)?;
-    if !patch_bytes_match(&mut latest, path, expected_patch)? {
-        return Err(GitOperationError::diff_changed_before_apply());
-    }
-    run_apply(&root, patch.as_str(), false).map_err(GitOperationError::applying_partial_index_patch)
 }
 
 fn patch_bytes_match(
@@ -211,13 +195,17 @@ fn patch_bytes_match(
 ) -> Result<bool> {
     let path = path.as_ref();
     let expected = expected.as_ref();
-    let bytes = patch
-        .to_buf()
-        .map_err(|source| GitOperationError::git(i18n::serialize_patch(), path, source))?;
-    if &bytes[..] == expected.as_bytes() {
+    let mut bytes = Vec::new();
+    print_patch(patch, |prefix, content| {
+        bytes.extend_from_slice(prefix);
+        bytes.extend_from_slice(content);
+        true
+    })
+    .map_err(|source| GitOperationError::git(i18n::serialize_patch(), path, source))?;
+    if bytes == expected.as_bytes() {
         return Ok(true);
     }
-    String::from_utf8(bytes.to_vec()).map_err(GitOperationError::non_utf8_write_patch)?;
+    String::from_utf8(bytes).map_err(GitOperationError::non_utf8_write_patch)?;
     Ok(false)
 }
 
@@ -226,11 +214,12 @@ fn reload_and_validate(
     index: &mut Index,
     root: impl AsRef<Path>,
     path: impl AsRef<Path>,
+    action: DiffAction,
 ) -> Result<bool> {
     let root = root.as_ref();
     let path = path.as_ref();
     index.read(true).map_err(|source| GitOperationError::git(i18n::open_index(), root, source))?;
-    validate_target(repository, index, root, path)
+    validate_target(repository, index, root, path, action)
 }
 
 fn discard_block(
@@ -267,7 +256,7 @@ fn discard_block(
     let mut replacement = tempfile::NamedTempFile::new_in(parent).map_err(write_error)?;
     replacement.write_all(&updated).map_err(write_error)?;
     replacement.as_file().set_permissions(metadata.permissions()).map_err(write_error)?;
-    let scoped = reload_and_validate(repository, index, root, path)?;
+    let scoped = reload_and_validate(repository, index, root, path, DiffAction::discard_block())?;
     validate_index_entry(index, path)?;
     let mut latest = read_file_patch(repository, index, root, path, ChangeGroup::Unstaged, scoped)?;
     if !patch_bytes_match(&mut latest, path, current_patch)?

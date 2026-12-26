@@ -8,14 +8,14 @@ use crate::workspace::diff::DiffView;
 
 impl DiffView {
     pub fn preview_notice(&self, cx: &App) -> Option<Div> {
-        let (zh, en) = if self.patch_refresh.as_ref().is_some_and(|refresh| !refresh.is_pending()) {
+        let (zh, en) = if self.split.refresh().is_some_and(|refresh| refresh.is_failed()) {
             (
                 "无法刷新分栏视图。当前显示的是旧版本，请重试刷新或切换到统一视图。",
                 "Couldn’t refresh the split view. This diff is out of date. Refresh again or switch to unified view.",
             )
         } else if self.split_loading() {
             ("正在准备分栏视图", "Preparing split view")
-        } else if self.split_failed {
+        } else if self.split.is_failed() {
             (
                 "无法加载完整分栏。文件可能已更改，或超出显示限额。",
                 "Couldn’t load the full split view. The file may have changed or exceeded the display limit.",
@@ -30,10 +30,7 @@ impl DiffView {
                     "仅显示部分更改。不能按行或变更块操作。",
                     "Only some changes are shown. Line and block actions are unavailable.",
                 ),
-                DiffExtent::Preview
-                    if self.split.is_some()
-                        && self.mode == gpui_kit::component::diff::DiffMode::Split =>
-                {
+                DiffExtent::Preview if self.split_entity().is_some() => {
                     ("不能按行或变更块操作。", "Line and block actions are unavailable.")
                 },
                 DiffExtent::Preview => (
@@ -63,7 +60,10 @@ impl DiffView {
     }
 
     pub fn split_mode_label(&self) -> &'static str {
-        if self.extent == DiffExtent::Regular || self.split.is_some() || !self.split_available() {
+        if self.extent == DiffExtent::Regular
+            || self.split.entity().is_some()
+            || !self.split_available()
+        {
             return crate::i18n::split();
         }
         match Language::current() {

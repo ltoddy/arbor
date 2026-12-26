@@ -1,32 +1,16 @@
 use std::sync::Arc;
 
-use gpui_kit::SharedString;
-use gpui_kit::component::diff::{DiffFile, DiffSide};
+use gpui_kit::component::diff::{DiffFile, DiffFileStatus, DiffSide};
 
 use crate::repository::{DiffBundle, DiffExtent, DiffPatch, FullDiff};
+use crate::workspace::diff::PreparedDiff;
 use crate::workspace::diff::split_document::SplitDocument;
 use crate::workspace::diff::unified_overview::UnifiedOverview;
-use crate::workspace::diff::{DiffView, requires_unified_view};
-
-#[derive(Clone)]
-pub struct PreparedDiff {
-    files: Vec<DiffFile>,
-    available: bool,
-    fingerprint: Option<u64>,
-    extent: DiffExtent,
-    patch: Arc<String>,
-    model: Option<Arc<DiffPatch>>,
-    overview: Option<Arc<UnifiedOverview>>,
-    split_source: Option<SplitSource>,
-    partial_error: Option<String>,
-    history_cache_bytes: Option<usize>,
-}
 
 impl PreparedDiff {
-    fn new(bundle: DiffBundle) -> Self {
+    pub fn new(bundle: DiffBundle) -> Self {
         let fingerprint = bundle.fingerprint();
         let extent = bundle.extent();
-        let available = !bundle.files().is_empty() || extent != DiffExtent::Regular;
         let display = bundle.display_patch().as_bytes();
         let overview = if extent == DiffExtent::Truncated || display.contains(&0) {
             None
@@ -69,7 +53,6 @@ impl PreparedDiff {
         };
         Self {
             files,
-            available,
             fingerprint,
             extent,
             patch: Arc::new(operation),
@@ -82,7 +65,7 @@ impl PreparedDiff {
     }
 
     pub fn is_available(&self) -> bool {
-        self.available
+        !self.files.is_empty() || self.extent != DiffExtent::Regular
     }
 
     pub fn fingerprint(&self) -> Option<u64> {
@@ -91,27 +74,6 @@ impl PreparedDiff {
 
     pub fn history_cache_bytes(&self) -> Option<usize> {
         self.history_cache_bytes
-    }
-
-    pub fn file(&self) -> Option<&DiffFile> {
-        self.files.first()
-    }
-
-    pub fn split_source(&self) -> Option<SplitSource> {
-        self.split_source.clone()
-    }
-
-    pub fn install(self, view: &mut DiffView) -> Vec<DiffFile> {
-        view.fingerprint = self.fingerprint;
-        view.extent = self.extent;
-        view.patch = self.patch;
-        view.model = self.model;
-        view.overview = self.overview;
-        view.split_source = self.split_source;
-        view.tool_error = self
-            .partial_error
-            .map(|error| SharedString::from(crate::i18n::partial_unavailable(error)));
-        self.files
     }
 }
 
@@ -149,8 +111,13 @@ impl SplitSource {
     }
 }
 
-impl DiffView {
-    pub fn prepare(bundle: DiffBundle) -> PreparedDiff {
-        PreparedDiff::new(bundle)
-    }
+fn requires_unified_view(file: &DiffFile) -> bool {
+    file.is_binary()
+        || matches!(
+            file.status(),
+            DiffFileStatus::Added
+                | DiffFileStatus::Deleted
+                | DiffFileStatus::Conflicted
+                | DiffFileStatus::Unchanged
+        )
 }

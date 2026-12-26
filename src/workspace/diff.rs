@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::component::diff::{
-    DiffFile, DiffFileStatus, DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffState,
+    DiffFile, DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffState,
 };
 use gpui_kit::component::input::{Enter, Escape, InputEvent, InputState, Search};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
@@ -14,7 +14,6 @@ use gpui_kit::{
 };
 
 use self::block_feedback::BlockFeedback;
-pub use self::prepared::PreparedDiff;
 use self::prepared::SplitSource;
 use self::split::{CENTERED_SPLIT, SplitChanged, SplitDiff, SplitSelection};
 use self::split_document::SplitDocument;
@@ -139,6 +138,19 @@ impl DiffPresentation {
     }
 }
 
+#[derive(Clone)]
+pub struct PreparedDiff {
+    files: Vec<DiffFile>,
+    fingerprint: Option<u64>,
+    extent: DiffExtent,
+    patch: Arc<String>,
+    model: Option<Arc<DiffPatch>>,
+    overview: Option<Arc<UnifiedOverview>>,
+    split_source: Option<SplitSource>,
+    partial_error: Option<String>,
+    history_cache_bytes: Option<usize>,
+}
+
 struct PatchRefresh {
     prepared: PreparedDiff,
     task: Option<Task<()>>,
@@ -152,6 +164,96 @@ impl PatchRefresh {
     fn is_pending(&self) -> bool {
         self.task.is_some()
     }
+
+    fn is_failed(&self) -> bool {
+        !self.is_pending()
+    }
+}
+
+struct BuiltSplit {
+    entity: Entity<SplitDiff>,
+    _subscriptions: [Subscription; 2],
+    refresh: Option<PatchRefresh>,
+}
+
+#[derive(Default)]
+enum SplitState {
+    #[default]
+    Unavailable,
+    Ready(SplitSource),
+    Loading {
+        source: SplitSource,
+        _task: Task<()>,
+    },
+    Failed,
+    Built(BuiltSplit),
+}
+
+impl SplitState {
+    fn ready(source: Option<SplitSource>) -> Self {
+        source.map_or(Self::Unavailable, Self::Ready)
+    }
+
+    fn loading(source: SplitSource, task: Task<()>) -> Self {
+        Self::Loading { source, _task: task }
+    }
+
+    fn failed() -> Self {
+        Self::Failed
+    }
+
+    fn built(entity: Entity<SplitDiff>, subscriptions: [Subscription; 2]) -> Self {
+        Self::Built(BuiltSplit { entity, _subscriptions: subscriptions, refresh: None })
+    }
+
+    fn is_available(&self) -> bool {
+        matches!(self, Self::Ready(_) | Self::Loading { .. } | Self::Built(_))
+    }
+
+    fn is_loading(&self) -> bool {
+        matches!(self, Self::Loading { .. })
+    }
+
+    fn is_failed(&self) -> bool {
+        matches!(self, Self::Failed)
+    }
+
+    fn cancel_load(&mut self) {
+        if let Self::Loading { source, .. } = self {
+            *self = Self::Ready(source.clone());
+        }
+    }
+
+    fn entity(&self) -> Option<&Entity<SplitDiff>> {
+        match self {
+            Self::Built(split) => Some(&split.entity),
+            _ => None,
+        }
+    }
+
+    fn refresh(&self) -> Option<&PatchRefresh> {
+        match self {
+            Self::Built(split) => split.refresh.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn take_refresh(&mut self) -> Option<PatchRefresh> {
+        match self {
+            Self::Built(split) => split.refresh.take(),
+            _ => None,
+        }
+    }
+
+    fn fail_refresh(&mut self) -> bool {
+        if let Self::Built(split) = self
+            && let Some(refresh) = &mut split.refresh
+        {
+            refresh.task = None;
+            return true;
+        }
+        false
+    }
 }
 
 pub struct DiffView {
@@ -163,14 +265,10 @@ pub struct DiffView {
     mode: DiffMode,
     patch: Arc<String>,
     fingerprint: Option<u64>,
-    patch_refresh: Option<PatchRefresh>,
     model: Option<Arc<DiffPatch>>,
     overview: Option<Arc<UnifiedOverview>>,
     extent: DiffExtent,
-    split_source: Option<SplitSource>,
-    split_task: Option<Task<()>>,
-    split_failed: bool,
-    split: Option<(Entity<SplitDiff>, [Subscription; 2])>,
+    split: SplitState,
     split_ratio: f32,
     tool_error: Option<SharedString>,
     selected_scope: Option<crate::repository::PatchScope>,
@@ -219,14 +317,10 @@ impl DiffView {
             mode,
             patch: Arc::new(String::new()),
             fingerprint: None,
-            patch_refresh: None,
             model: None,
             overview: None,
             extent: DiffExtent::Regular,
-            split_source: None,
-            split_task: None,
-            split_failed: false,
-            split: None,
+            split: SplitState::default(),
             split_ratio: CENTERED_SPLIT,
             tool_error: None,
             selected_scope: None,
@@ -264,13 +358,13 @@ impl DiffView {
             && self.target.as_ref() == Some(&target);
         let fingerprint = prepared.fingerprint();
         if preserve && self.has_patch(fingerprint) {
-            if self.patch_refresh.is_none() {
+            if self.split.refresh().is_none() {
                 self.pending_stage_destination = None;
                 self.fade_pending_stage(cx);
             }
             return;
         }
-        self.patch_refresh = None;
+        self.split.take_refresh();
         if preserve && fingerprint.is_some() && fingerprint == self.fingerprint() {
             self.pending_stage_destination = None;
             self.fade_pending_stage(cx);
@@ -280,7 +374,7 @@ impl DiffView {
         if preserve
             && self.split_entity().is_some()
             && presentation.mode == DiffMode::Split
-            && let Some(source) = prepared.split_source()
+            && let Some(source) = prepared.split_source.clone()
         {
             self.refresh_split(prepared, source, window, cx);
             return;
@@ -301,6 +395,7 @@ impl DiffView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        let SplitState::Built(split) = &mut self.split else { return };
         let revision = self.revision;
         let prepare = cx.background_spawn(async move {
             let started = std::time::Instant::now();
@@ -315,17 +410,16 @@ impl DiffView {
                     return;
                 }
                 if let Some(document) = document {
-                    if let Some(refresh) = this.patch_refresh.take() {
+                    if let Some(refresh) = this.split.take_refresh() {
                         this.install_patch(refresh.prepared, Some(document), true, window, cx);
                     }
-                } else if let Some(refresh) = &mut this.patch_refresh {
-                    refresh.task = None;
+                } else if this.split.fail_refresh() {
                     this.fade_pending_stage(cx);
                     cx.notify();
                 }
             });
         });
-        self.patch_refresh = Some(PatchRefresh::new(prepared, task));
+        split.refresh = Some(PatchRefresh::new(prepared, task));
         cx.notify();
     }
 
@@ -356,7 +450,7 @@ impl DiffView {
         } else if let Some(split) = &old_split {
             split.read(cx).top_visible_line(cx)
         } else {
-            viewport::unified_anchor(old_state, prepared.file())
+            viewport::unified_anchor(old_state, prepared.files.first())
         };
 
         self.revision += 1;
@@ -365,8 +459,15 @@ impl DiffView {
         }
         self.reset_document_interaction();
         self.reset_split();
-        let files = prepared.install(self);
-        self.state.update(cx, |state, cx| state.set_files(files, cx));
+        self.fingerprint = prepared.fingerprint;
+        self.extent = prepared.extent;
+        self.patch = prepared.patch;
+        self.model = prepared.model;
+        self.overview = prepared.overview;
+        self.split = SplitState::ready(prepared.split_source);
+        self.tool_error =
+            prepared.partial_error.map(|error| i18n::partial_unavailable(error).into());
+        self.state.update(cx, |state, cx| state.set_files(prepared.files, cx));
 
         let restored = if let Some(document) = document {
             self.create_split(document, window, cx);
@@ -458,12 +559,12 @@ impl DiffView {
     }
 
     pub fn is_refreshing_patch(&self) -> bool {
-        self.patch_refresh.is_some()
+        self.split.refresh().is_some()
     }
 
     fn has_patch(&self, fingerprint: Option<u64>) -> bool {
         fingerprint.is_some()
-            && match &self.patch_refresh {
+            && match self.split.refresh() {
                 Some(refresh) => {
                     refresh.is_pending() && refresh.prepared.fingerprint() == fingerprint
                 },
@@ -501,11 +602,7 @@ impl DiffView {
 
     fn reset_split(&mut self) {
         self.mode = DiffMode::Unified;
-        self.split_task = None;
-        self.patch_refresh = None;
-        self.split_source = None;
-        self.split_failed = false;
-        self.split = None;
+        self.split = SplitState::default();
     }
 
     pub fn write_in_flight(&self) -> bool {
@@ -518,38 +615,36 @@ impl DiffView {
 
     pub fn set_mode(&mut self, mode: DiffMode, window: &mut Window, cx: &mut Context<Self>) {
         if mode == DiffMode::Unified {
-            self.split_task = None;
-            if let Some(refresh) = self.patch_refresh.take() {
+            self.split.cancel_load();
+            if let Some(refresh) = self.split.take_refresh() {
                 self.install_patch(refresh.prepared, None, true, window, cx);
             }
             self.show_mode(mode, cx);
             return;
         }
-        if self.split.is_some() {
+        if self.split.entity().is_some() {
             self.show_mode(mode, cx);
             return;
         }
-        if self.split_task.is_some() || self.split_failed {
-            return;
-        }
-        let Some(source) = self.split_source.clone() else { return };
+        let SplitState::Ready(source) = &self.split else { return };
+        let input = source.clone();
         let revision = self.revision;
-        let prepare = cx.background_spawn(async move { source.prepare().map(Arc::new) });
-        self.split_task = Some(cx.spawn_in(window, async move |view, cx| {
+        let prepare = cx.background_spawn(async move { input.prepare().map(Arc::new) });
+        let task = cx.spawn_in(window, async move |view, cx| {
             let result = prepare.await;
             let _ = view.update_in(cx, |this, window, cx| {
-                if this.revision == revision {
-                    this.split_task = None;
+                if this.revision == revision && this.split.is_loading() {
                     if let Some(document) = result {
                         this.create_split(document, window, cx);
                         this.show_mode(DiffMode::Split, cx);
                     } else {
-                        this.split_failed = true;
+                        this.split = SplitState::failed();
                         cx.notify();
                     }
                 }
             });
-        }));
+        });
+        self.split = SplitState::loading(source.clone(), task);
         cx.notify();
     }
 
@@ -571,7 +666,7 @@ impl DiffView {
             this.split_ratio = changed.ratio();
             cx.notify();
         });
-        self.split = Some((split, [selection, resize]));
+        self.split = SplitState::built(split, [selection, resize]);
     }
 
     fn show_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
@@ -612,11 +707,11 @@ impl DiffView {
     }
 
     pub fn split_available(&self) -> bool {
-        self.split.is_some() || (self.split_source.is_some() && !self.split_failed)
+        self.split.is_available()
     }
 
     pub fn split_loading(&self) -> bool {
-        self.split_task.is_some()
+        self.split.is_loading()
     }
 
     pub fn block_count(&self) -> usize {
@@ -654,7 +749,7 @@ impl DiffView {
     }
 
     fn split_entity(&self) -> Option<&Entity<SplitDiff>> {
-        self.split.as_ref().filter(|_| self.mode == DiffMode::Split).map(|(entity, _)| entity)
+        self.split.entity().filter(|_| self.mode == DiffMode::Split)
     }
 
     fn on_state_changed(&mut self, cx: &mut Context<Self>) {
@@ -685,17 +780,6 @@ impl DiffView {
             self.state.update(cx, |state, cx| state.scroll_to_line(position, cx));
         }
     }
-}
-
-fn requires_unified_view(file: &DiffFile) -> bool {
-    file.is_binary()
-        || matches!(
-            file.status(),
-            DiffFileStatus::Added
-                | DiffFileStatus::Deleted
-                | DiffFileStatus::Conflicted
-                | DiffFileStatus::Unchanged
-        )
 }
 
 impl Render for DiffView {

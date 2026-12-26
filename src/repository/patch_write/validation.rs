@@ -6,31 +6,76 @@ use git2::{
 };
 
 use crate::i18n;
+use crate::repository::change_diff::{is_regular_file_mode, rename_paths};
+use crate::repository::patch_write::DiffAction;
 use crate::repository::patch_write::error::{GitOperationError, Result};
 
-pub fn validate_patch_for_write(delta: &DiffDelta<'_>, raw: impl AsRef<str>) -> Result<()> {
+pub fn validate_patch_for_write(
+    repository: &Repository,
+    index: &Index,
+    root: impl AsRef<Path>,
+    path: impl AsRef<Path>,
+    patch: (&DiffDelta<'_>, impl AsRef<str>),
+    action: DiffAction,
+) -> Result<()> {
+    let root = root.as_ref();
+    let path = path.as_ref();
+    let (delta, raw) = patch;
     let raw = raw.as_ref();
-    if delta.flags().is_binary() {
+    if delta.flags().is_binary() || raw.as_bytes().contains(&0) {
         return Err(GitOperationError::binary_write_unsupported());
     }
-    if !matches!(delta.status(), Delta::Added | Delta::Deleted | Delta::Modified | Delta::Untracked)
-    {
+    let renamed = delta.status() == Delta::Renamed;
+    if !matches!(
+        delta.status(),
+        Delta::Added | Delta::Deleted | Delta::Modified | Delta::Untracked | Delta::Renamed
+    ) {
         return Err(GitOperationError::unsupported_delta());
     }
-    for mode in [delta.old_file().mode(), delta.new_file().mode()] {
-        if !matches!(mode, FileMode::Unreadable | FileMode::Blob | FileMode::BlobExecutable) {
-            return Err(GitOperationError::unsupported_file_mode());
-        }
+    let old_mode = delta.old_file().mode();
+    let new_mode = delta.new_file().mode();
+    if [old_mode, new_mode]
+        .into_iter()
+        .any(|mode| mode != FileMode::Unreadable && !is_regular_file_mode(mode))
+        || (renamed && (!is_regular_file_mode(old_mode) || old_mode != new_mode))
+    {
+        return Err(GitOperationError::unsupported_file_mode());
     }
-    if raw.lines().any(|line| {
+    if raw.lines().take_while(|line| !line.starts_with("@@ ")).any(|line| {
         line.starts_with("old mode ")
             || line.starts_with("new mode ")
-            || line.starts_with("rename ")
-            || line.starts_with("similarity ")
+            || (!renamed && (line.starts_with("rename ") || line.starts_with("similarity ")))
     }) {
         return Err(GitOperationError::unsupported_metadata());
     }
+    if !renamed {
+        return Ok(());
+    }
+    let (old, new) = rename_paths(delta).ok_or_else(GitOperationError::ambiguous_file_changes)?;
+    if new != path {
+        return Err(GitOperationError::ambiguous_file_changes());
+    }
+    validate_target_path(repository, index, root, old)?;
+    let (indexed, absent, expected) = match action {
+        DiffAction::Stage => (old, new, delta.old_file()),
+        DiffAction::Unstage => (new, old, delta.new_file()),
+        DiffAction::DiscardBlock => return Err(GitOperationError::partial_rename_unsupported()),
+    };
+    let entry = index.get_path(indexed, 0).ok_or_else(GitOperationError::stale_diff)?;
+    if index.get_path(absent, 0).is_some()
+        || entry.path != indexed.as_os_str().as_encoded_bytes()
+        || entry.mode != i32::from(expected.mode()) as u32
+        || entry.id != expected.id()
+        || has_extended_flags(entry.flags_extended)
+    {
+        return Err(GitOperationError::unsupported_status());
+    }
     Ok(())
+}
+
+fn has_extended_flags(flags: u16) -> bool {
+    IndexEntryExtendedFlag::from_bits_retain(flags)
+        .intersects(IndexEntryExtendedFlag::INTENT_TO_ADD | IndexEntryExtendedFlag::SKIP_WORKTREE)
 }
 
 fn validate_relative_path(path: impl AsRef<Path>) -> Result<()> {
@@ -63,6 +108,7 @@ pub fn validate_target(
     index: &Index,
     root: impl AsRef<Path>,
     path: impl AsRef<Path>,
+    action: DiffAction,
 ) -> Result<bool> {
     let root = root.as_ref();
     let path = path.as_ref();
@@ -70,7 +116,7 @@ pub fn validate_target(
     if ordinary_tracked_file(repository, index, root, path)? {
         return Ok(true);
     }
-    validate_target_status(repository, path, false)?;
+    validate_target_status(repository, path, action)?;
     Ok(false)
 }
 
@@ -142,9 +188,7 @@ fn ordinary_tracked_file(
     let Some(entry) = index.get_path(path, 0) else { return Ok(false) };
     if entry.path != path.as_os_str().as_encoded_bytes()
         || !matches!(entry.mode, 0o100644 | 0o100755)
-        || IndexEntryExtendedFlag::from_bits_retain(entry.flags_extended).intersects(
-            IndexEntryExtendedFlag::INTENT_TO_ADD | IndexEntryExtendedFlag::SKIP_WORKTREE,
-        )
+        || has_extended_flags(entry.flags_extended)
         || !fs::symlink_metadata(root.join(path)).is_ok_and(|metadata| metadata.is_file())
     {
         return Ok(false);
@@ -160,56 +204,21 @@ fn ordinary_tracked_file(
             return Err(GitOperationError::git(i18n::read_target_status(), path, source));
         },
     }
-    validate_target_status(repository, path, true)
+    scoped_status_is_ordinary(repository, path)
 }
 
 fn validate_target_status(
     repository: &Repository,
     path: impl AsRef<Path>,
-    scoped: bool,
-) -> Result<bool> {
+    action: DiffAction,
+) -> Result<()> {
     let path = path.as_ref();
-    let mut options = StatusOptions::new();
-    options
-        .update_index(false)
-        .include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .renames_head_to_index(!scoped)
-        .renames_index_to_workdir(!scoped);
-    if scoped {
-        options
-            .disable_pathspec_match(true)
-            .pathspec(path)
-            .map_err(|source| GitOperationError::git(i18n::read_target_status(), path, source))?;
-    }
+    let mut options = status_options();
+    options.renames_head_to_index(true).renames_index_to_workdir(true);
     let statuses = repository
         .statuses(Some(&mut options))
         .map_err(|source| GitOperationError::git(i18n::read_target_status(), path, source))?;
-    let mut ordinary = false;
     for entry in statuses.iter() {
-        if scoped {
-            let mut deltas =
-                [entry.head_to_index(), entry.index_to_workdir()].into_iter().flatten().peekable();
-            if deltas.peek().is_none()
-                || !deltas.all(|delta| {
-                    delta.status() == Delta::Modified
-                        && delta.old_file().path() == Some(path)
-                        && delta.new_file().path() == Some(path)
-                        && matches!(
-                            delta.old_file().mode(),
-                            FileMode::Blob | FileMode::BlobExecutable
-                        )
-                        && delta.old_file().mode() == delta.new_file().mode()
-                })
-                || entry.status().intersects(
-                    Status::CONFLICTED | Status::INDEX_TYPECHANGE | Status::WT_TYPECHANGE,
-                )
-            {
-                return Ok(false);
-            }
-            ordinary = true;
-            continue;
-        }
         if [entry.head_to_index(), entry.index_to_workdir()].into_iter().flatten().any(|delta| {
             delta.old_file().path() == Some(path) || delta.new_file().path() == Some(path)
         }) {
@@ -219,10 +228,42 @@ fn validate_target_status(
             {
                 return Err(GitOperationError::unsupported_status());
             }
-            if entry.status().intersects(Status::INDEX_RENAMED | Status::WT_RENAMED) {
+            if action == DiffAction::DiscardBlock
+                && entry.status().intersects(Status::INDEX_RENAMED | Status::WT_RENAMED)
+            {
                 return Err(GitOperationError::partial_rename_unsupported());
             }
         }
     }
-    Ok(ordinary)
+    Ok(())
+}
+
+fn scoped_status_is_ordinary(repository: &Repository, path: impl AsRef<Path>) -> Result<bool> {
+    let path = path.as_ref();
+    let mut options = status_options();
+    let read_error = |source| GitOperationError::git(i18n::read_target_status(), path, source);
+    options.disable_pathspec_match(true).pathspec(path).map_err(read_error)?;
+    let statuses = repository.statuses(Some(&mut options)).map_err(read_error)?;
+    Ok(!statuses.is_empty()
+        && statuses.iter().all(|entry| {
+            let mut deltas =
+                [entry.head_to_index(), entry.index_to_workdir()].into_iter().flatten().peekable();
+            !entry
+                .status()
+                .intersects(Status::CONFLICTED | Status::INDEX_TYPECHANGE | Status::WT_TYPECHANGE)
+                && deltas.peek().is_some()
+                && deltas.all(|delta| {
+                    delta.status() == Delta::Modified
+                        && delta.old_file().path() == Some(path)
+                        && delta.new_file().path() == Some(path)
+                        && is_regular_file_mode(delta.old_file().mode())
+                        && delta.old_file().mode() == delta.new_file().mode()
+                })
+        }))
+}
+
+fn status_options() -> StatusOptions {
+    let mut options = StatusOptions::new();
+    options.update_index(false).include_untracked(true).recurse_untracked_dirs(true);
+    options
 }

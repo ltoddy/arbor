@@ -16,10 +16,10 @@ mod watcher;
 pub use self::diff_bundle::{DISPLAY_CONTEXT_LINES, DiffBundle, DiffExtent, FileDiff, FullDiff};
 pub use self::history::{CommitDetails, CommitEntry, CommitFile, History, RefEntry, WorktreeEntry};
 pub use self::image_diff::{ImageDiff, ImageSide};
-pub use self::snapshot::{ChangeGroup, FileChange, RepositorySnapshot};
+pub use self::snapshot::{
+    ChangeGroup, ChangeLineTotals, CommitState, FileChange, RepositorySnapshot,
+};
 pub use self::watcher::{RepositoryWatch, WatchChanges};
-
-const PATCH_CONTEXT_LINES: u32 = 3;
 
 pub struct Worktree {
     repository: Repository,
@@ -189,14 +189,11 @@ pub fn status_letter(status: Delta) -> &'static str {
 impl Worktree {
     fn diff_line_totals(
         &self,
-        diffs: &[&Diff<'_>],
+        diff: &Diff<'_>,
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<Option<LineStats>, RepositoryError> {
-        let deltas = diffs.iter().flat_map(|&diff| {
-            diff.deltas().enumerate().map(move |(index, delta)| (diff, index, delta))
-        });
         let mut totals = LineStats::default();
-        for (diff, index, delta) in deltas {
+        for (index, delta) in diff.deltas().enumerate() {
             if cancelled() {
                 return Ok(None);
             }

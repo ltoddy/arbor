@@ -1,4 +1,5 @@
 use crate::i18n;
+use crate::repository::change_diff::{is_regular_file_mode, rename_paths};
 use crate::repository::patch::error::{PartialPatchError, PatchError, Result};
 use crate::repository::patch::{DiffPatch, PatchHunk, SourceLine, build_blocks};
 
@@ -17,12 +18,14 @@ impl DiffPatch {
         if let Some(delta) = validated.get_delta(0) {
             let old = delta.old_file();
             let new = delta.new_file();
+            patch.renamed = delta.status() == git2::Delta::Renamed;
+            let binary = delta.flags().is_binary() || raw.as_bytes().contains(&0);
+            let same_regular_mode = old.mode() == new.mode() && is_regular_file_mode(old.mode());
             patch.modified_text = delta.status() == git2::Delta::Modified
                 && old.path() == new.path()
-                && old.mode() == new.mode()
-                && matches!(old.mode(), git2::FileMode::Blob | git2::FileMode::BlobExecutable)
-                && !raw.as_bytes().contains(&0);
-            if delta.flags().is_binary() {
+                && same_regular_mode
+                && !binary;
+            if binary {
                 patch.partial_error = Some(PartialPatchError::binary());
             }
             if !matches!(
@@ -31,18 +34,19 @@ impl DiffPatch {
                     | git2::Delta::Deleted
                     | git2::Delta::Modified
                     | git2::Delta::Untracked
-            ) {
+                    | git2::Delta::Renamed
+            ) || (patch.renamed && rename_paths(&delta).is_none())
+            {
                 patch.partial_error = Some(PartialPatchError::delta());
             }
-            for mode in [delta.old_file().mode(), delta.new_file().mode()] {
-                if !matches!(
-                    mode,
-                    git2::FileMode::Unreadable
-                        | git2::FileMode::Blob
-                        | git2::FileMode::BlobExecutable
-                ) {
-                    patch.partial_error = Some(PartialPatchError::file_mode());
-                }
+            if [old.mode(), new.mode()]
+                .into_iter()
+                .any(|mode| mode != git2::FileMode::Unreadable && !is_regular_file_mode(mode))
+                || (patch.renamed
+                    && !same_regular_mode
+                    && raw.lines().any(|line| line.starts_with("@@ ")))
+            {
+                patch.partial_error = Some(PartialPatchError::file_mode());
             }
         }
         let mut old = 0;
@@ -64,8 +68,10 @@ impl DiffPatch {
                 patch.header.push(line.to_owned());
                 if line.starts_with("old mode ")
                     || line.starts_with("new mode ")
-                    || line.starts_with("rename ")
-                    || line.starts_with("similarity ")
+                    || line.starts_with("copy ")
+                    || line.starts_with("dissimilarity ")
+                    || (!patch.is_rename()
+                        && (line.starts_with("rename ") || line.starts_with("similarity ")))
                     || line.starts_with("Binary ")
                     || line.starts_with("GIT binary patch")
                 {
@@ -114,10 +120,10 @@ impl DiffPatch {
         if let Some(hunk) = patch.hunks.last() {
             Self::validate_hunk(hunk, &patch.source_lines[hunk_start..])?;
         }
-        if patch.hunks.is_empty() && patch.partial_error.is_none() {
+        patch.blocks = build_blocks(&patch.source_lines);
+        if patch.blocks.is_empty() && patch.partial_error.is_none() {
             patch.partial_error = Some(PartialPatchError::no_text_hunks());
         }
-        patch.blocks = build_blocks(&patch.source_lines);
         Ok(patch)
     }
 

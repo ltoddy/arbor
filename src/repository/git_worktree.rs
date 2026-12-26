@@ -3,12 +3,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output, Stdio};
 use std::{fmt, fs, io, str};
 
-use git2::{
-    ErrorCode, Index, IndexEntryExtendedFlag, ObjectType, Oid, Repository, RepositoryOpenFlags,
-};
+use git2::{ErrorCode, Repository, RepositoryOpenFlags};
 use thiserror::Error;
 
-use crate::repository::worktree::{BranchKind, RepositorySnapshot};
+use crate::repository::worktree::{BranchKind, CommitState};
 
 mod discard;
 mod staging;
@@ -78,9 +76,10 @@ impl GitWorktree {
             Repository::open_ext(&self.root, RepositoryOpenFlags::NO_SEARCH, [] as [&Path; 0])
                 .map_err(|source| git_error("open the repository", source))?;
         let index = repository.index().map_err(|source| git_error("read the index", source))?;
-        let index_identity = IndexIdentity::from_index(&index)
-            .map_err(|source| git_error("identify the index", source))?;
-        if index_identity != expected.index_identity {
+        if !expected
+            .matches_index(&index)
+            .map_err(|source| git_error("identify the index", source))?
+        {
             return Err(CommandError::invalid(
                 "the staged changes have changed; review them before committing again",
             ));
@@ -88,7 +87,7 @@ impl GitWorktree {
         let head =
             repository.find_reference("HEAD").map_err(|source| git_error("read HEAD", source))?;
         let symbolic = head.symbolic_target_bytes();
-        let same_branch = match &expected.branch {
+        let same_branch = match expected.branch() {
             BranchKind::Named(name) => {
                 symbolic.and_then(|reference| reference.strip_prefix(b"refs/heads/"))
                     == Some(name.as_bytes())
@@ -107,7 +106,7 @@ impl GitWorktree {
                 Err(source) => return Err(git_error("resolve HEAD", source)),
             }
         };
-        if !same_branch || head_id != expected.head_id {
+        if !same_branch || head_id != expected.head_id() {
             return Err(CommandError::invalid(
                 "HEAD has changed; review the branch and staged changes before committing again",
             ));
@@ -122,7 +121,7 @@ impl GitWorktree {
         expected: &CommitState,
     ) -> Result<PendingPush, CommandError> {
         let message = message.as_ref();
-        if !matches!(&expected.branch, BranchKind::Named(name)
+        if !matches!(expected.branch(), BranchKind::Named(name)
             if target.branch.strip_prefix("refs/heads/") == Some(name.as_str()))
         {
             return Err(CommandError::upstream_changed());
@@ -378,49 +377,6 @@ impl GitWorktree {
         } else {
             Err(CommandError::git(action, output))
         }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct IndexIdentity(Oid);
-
-impl IndexIdentity {
-    fn new(digest: Oid) -> Self {
-        Self(digest)
-    }
-
-    pub fn from_index(index: &Index) -> Result<Self, git2::Error> {
-        const STAGE_MASK: u16 = 0x3000;
-        let flags = IndexEntryExtendedFlag::INTENT_TO_ADD | IndexEntryExtendedFlag::SKIP_WORKTREE;
-        let mut bytes = Vec::new();
-        for entry in index.iter() {
-            bytes.extend_from_slice(&(entry.flags & STAGE_MASK).to_be_bytes());
-            bytes.extend_from_slice(&(entry.flags_extended & flags.bits()).to_be_bytes());
-            bytes.extend_from_slice(&entry.mode.to_be_bytes());
-            bytes.extend_from_slice(entry.id.as_bytes());
-            bytes.extend_from_slice(&entry.path);
-            bytes.push(0);
-        }
-        Oid::hash_object(ObjectType::Blob, &bytes).map(Self::new)
-    }
-}
-
-#[derive(Debug)]
-pub struct CommitState {
-    branch: BranchKind,
-    head_id: Option<Oid>,
-    index_identity: IndexIdentity,
-}
-
-impl CommitState {
-    fn new(branch: BranchKind, head_id: Option<Oid>, index_identity: IndexIdentity) -> Self {
-        Self { branch, head_id, index_identity }
-    }
-}
-
-impl RepositorySnapshot {
-    pub fn commit_state(&self) -> CommitState {
-        CommitState::new(self.branch().clone(), self.head_id(), self.index_identity())
     }
 }
 

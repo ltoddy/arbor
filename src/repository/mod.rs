@@ -1,3 +1,4 @@
+mod change_diff;
 mod git_worktree;
 mod patch;
 mod patch_write;
@@ -9,8 +10,8 @@ pub use self::patch::{
 };
 pub use self::patch_write::{DiffAction, DiffRequest};
 pub use self::worktree::{
-    BranchKind, ChangeGroup, CommitDetails, CommitEntry, CommitFile, DISPLAY_CONTEXT_LINES,
-    DiffBundle, DiffExtent, FileChange, FileDiff, FullDiff, History, ImageDiff, ImageSide,
-    LineStats, RefEntry, RepositoryError, RepositorySnapshot, RepositoryWatch, WatchChanges,
-    Worktree, WorktreeEntry, check_worktree, status_letter,
+    BranchKind, ChangeGroup, ChangeLineTotals, CommitDetails, CommitEntry, CommitFile,
+    DISPLAY_CONTEXT_LINES, DiffBundle, DiffExtent, FileChange, FileDiff, FullDiff, History,
+    ImageDiff, ImageSide, LineStats, RefEntry, RepositoryError, RepositorySnapshot,
+    RepositoryWatch, WatchChanges, Worktree, WorktreeEntry, check_worktree, status_letter,
 };

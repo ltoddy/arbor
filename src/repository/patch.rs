@@ -260,6 +260,7 @@ pub struct DiffPatch {
     blocks: Vec<ChangeBlock>,
     partial_error: Option<PartialPatchError>,
     modified_text: bool,
+    renamed: bool,
 }
 
 impl DiffPatch {
@@ -271,6 +272,7 @@ impl DiffPatch {
             blocks: Vec::new(),
             partial_error: None,
             modified_text: false,
+            renamed: false,
         }
     }
 
@@ -280,6 +282,10 @@ impl DiffPatch {
 
     pub fn blocks(&self) -> &[ChangeBlock] {
         &self.blocks
+    }
+
+    pub fn is_rename(&self) -> bool {
+        self.renamed
     }
 
     pub fn is_block_discardable(&self) -> bool {

@@ -102,7 +102,7 @@ impl DiffPatch {
         let source_missing = source_path == "/dev/null";
         let target_missing = target_path == "/dev/null"
             && selected_count == self.source_lines.iter().filter(|line| line.is_changed()).count();
-        let a_path = if old_path == "/dev/null" {
+        let a_path = if (self.is_rename() && reverse) || old_path == "/dev/null" {
             change_prefix(new_path, 'a')?
         } else {
             old_path.to_owned()
@@ -112,12 +112,31 @@ impl DiffPatch {
         } else {
             new_path.to_owned()
         };
-        let mut output = self
-            .header
-            .iter()
-            .find(|line| line.starts_with("diff --git "))
-            .ok_or_else(PatchError::missing_git_header)?
-            .clone();
+        let mut output = if self.is_rename() && reverse {
+            format!("diff --git {a_path} {b_path}\n")
+        } else {
+            self.header
+                .iter()
+                .find(|line| line.starts_with("diff --git "))
+                .ok_or_else(PatchError::missing_git_header)?
+                .clone()
+        };
+        if self.is_rename() && !reverse {
+            for line in &self.header {
+                if line.starts_with("similarity index ")
+                    || line.starts_with("rename from ")
+                    || line.starts_with("rename to ")
+                {
+                    output.push_str(line);
+                } else if let Some(index) = line.strip_prefix("index ") {
+                    let (before, after) =
+                        index.split_once("..").ok_or_else(PatchError::invalid_modified_path)?;
+                    let (id, mode) =
+                        after.split_once(' ').ok_or_else(PatchError::invalid_modified_path)?;
+                    output.push_str(&format!("index {before}..{} {mode}", "0".repeat(id.len())));
+                }
+            }
+        }
         let mode = self.file_mode().unwrap_or("100644\n");
         if source_missing {
             output.push_str(&format!("new file mode {mode}"));

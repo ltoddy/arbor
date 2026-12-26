@@ -105,7 +105,7 @@ impl DiffView {
     }
 
     pub fn writes_busy(&self) -> bool {
-        self.writes_blocked || self.write_task.is_some() || self.patch_refresh.is_some()
+        self.writes_blocked || self.write_task.is_some() || self.is_refreshing_patch()
     }
 
     pub fn set_writes_blocked(&mut self, blocked: bool, cx: &mut gpui_kit::Context<Self>) {

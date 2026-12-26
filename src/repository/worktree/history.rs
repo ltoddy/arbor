@@ -10,12 +10,13 @@ use git2::{
     Revwalk, Sort,
 };
 
+use crate::repository::change_diff::PATCH_CONTEXT_LINES;
 use crate::repository::worktree::diff_bundle::{
     DISPLAY_CONTEXT_LINES, MAX_DIFF_FILE_BYTES, PatchSource,
 };
 use crate::repository::worktree::{
-    BranchKind, DiffBundle, FileDiff, LineStats, PATCH_CONTEXT_LINES, RepositoryError, Worktree,
-    delta_path, status_label,
+    BranchKind, DiffBundle, FileDiff, LineStats, RepositoryError, Worktree, delta_path,
+    status_label,
 };
 
 const HISTORY_PAGE_SIZE: usize = 150;
@@ -413,7 +414,7 @@ impl Worktree {
             .commit_diff(&commit, None, 0)
             .map_err(|source| RepositoryError::git("read commit changes", &self.root, source))?;
         publish(CommitDetails::from_diff(&commit, &diff));
-        self.diff_line_totals(&[&diff], cancelled)
+        self.diff_line_totals(&diff, cancelled)
     }
 
     pub fn commit_file_diff(
