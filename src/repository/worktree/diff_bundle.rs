@@ -110,14 +110,21 @@ impl DiffBundle {
         else {
             return Ok(Self::empty(DiffExtent::Regular));
         };
-        if patch.delta().status() == Delta::Typechange && patch.num_hunks() == 0 {
+        let delta = patch.delta();
+        if patch.num_hunks() == 0 && delta.status() == Delta::Typechange {
             return Ok(Self::empty(DiffExtent::Regular));
         }
-        if [patch.delta().old_file(), patch.delta().new_file()]
+        if [delta.old_file(), delta.new_file()]
             .iter()
             .any(|file| file.size() > MAX_DIFF_FILE_BYTES as u64)
         {
             return Ok(Self::empty(DiffExtent::TooLarge));
+        }
+        if patch.num_hunks() == 0
+            && let Some(bundle) = Self::unchanged_rename(repository, &delta, source)
+                .map_err(|source| RepositoryError::git("read renamed file", error_path(), source))?
+        {
+            return Ok(bundle);
         }
         let formatted = BoundedPatch::print(&mut patch)
             .map_err(|source| RepositoryError::git("format patch", error_path(), source))?;
@@ -165,6 +172,57 @@ impl DiffBundle {
             String::new()
         };
         Ok(Self::new(files, display, operation_patch, fingerprint, extent, full))
+    }
+
+    fn unchanged_rename(
+        repository: &Repository,
+        delta: &DiffDelta<'_>,
+        source: PatchSource,
+    ) -> Result<Option<Self>, git2::Error> {
+        let old = delta.old_file();
+        let new = delta.new_file();
+        if delta.status() != Delta::Renamed
+            || delta.flags().is_binary()
+            || old.id().is_zero()
+            || old.id() != new.id()
+            || ![&old, &new].into_iter().all(|file| {
+                file.exists()
+                    && matches!(
+                        file.mode(),
+                        FileMode::Blob | FileMode::BlobExecutable | FileMode::BlobGroupWritable
+                    )
+            })
+        {
+            return Ok(None);
+        }
+        let Some(path) = new.path() else { return Ok(None) };
+        let blob = repository.find_blob(old.id())?;
+        if blob.is_binary() || blob.content().contains(&0) {
+            return Ok(None);
+        }
+        if blob.size() > FULL_PATCH_BYTES {
+            return Ok(Some(Self::empty(DiffExtent::TooLarge)));
+        }
+        let text = String::from_utf8_lossy(blob.content());
+        if text.len() > FULL_PATCH_BYTES
+            || text.split_terminator('\n').nth(FULL_PATCH_ROWS).is_some()
+        {
+            return Ok(Some(Self::empty(DiffExtent::TooLarge)));
+        }
+        let fingerprint = source.is_worktree().then(|| {
+            let mut hasher = DefaultHasher::new();
+            DeltaIdentity::new(delta).hash(&mut hasher);
+            hasher.finish()
+        });
+        let file = DiffFile::unchanged(path.to_string_lossy().into_owned(), &text);
+        Ok(Some(Self::new(
+            vec![file],
+            String::new(),
+            String::new(),
+            fingerprint,
+            DiffExtent::Regular,
+            None,
+        )))
     }
 
     pub fn files(&self) -> &[DiffFile] {

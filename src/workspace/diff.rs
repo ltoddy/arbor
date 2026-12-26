@@ -593,6 +593,10 @@ impl DiffView {
         cx.notify();
     }
 
+    pub fn has_source_lines(&self, cx: &App) -> bool {
+        self.state.read(cx).files().iter().any(|file| file.source_lines().next().is_some())
+    }
+
     pub fn line_stats(&self, cx: &App) -> LineStats {
         self.state.read(cx).files().iter().fold(LineStats::default(), |stats, file| {
             LineStats::new(

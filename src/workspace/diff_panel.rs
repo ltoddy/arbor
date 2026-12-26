@@ -2,6 +2,7 @@ use std::fmt::Display;
 use std::mem;
 use std::path::Path;
 
+use git2::Delta;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::diff::{DiffMode, DiffSide};
@@ -88,6 +89,7 @@ impl WorkspaceView {
             Some((
                 file.path(),
                 file.previous_path(),
+                file.status(),
                 i18n::parent(),
                 i18n::commit_short(&hash[..8]).into(),
             ))
@@ -97,10 +99,16 @@ impl WorkspaceView {
                     ChangeGroup::Staged => ("HEAD", i18n::staging_area()),
                     ChangeGroup::Unstaged => (i18n::staging_area(), i18n::working_tree()),
                 };
-                (file.path(), file.previous_path(), original, SharedString::new_static(modified))
+                (
+                    file.path(),
+                    file.previous_path(),
+                    file.status(),
+                    original,
+                    SharedString::new_static(modified),
+                )
             })
         };
-        let Some((path, previous_path, original, modified)) = selection else {
+        let Some((path, previous_path, status, original, modified)) = selection else {
             let (title, message) = if self.opening.is_some() {
                 (self.opening_changes_status(), "")
             } else if self.show_repository_progress() {
@@ -140,9 +148,13 @@ impl WorkspaceView {
             },
         };
         let status_bar = self.diff_status_bar(path, previous_path, cx);
+        let rename = previous_path
+            .filter(|_| status == Delta::Renamed)
+            .map(|previous| rename_notice(i18n::diff_renamed(diff_path(path, Some(previous))), cx));
         panel
             .child(self.diff_toolbar(cx))
             .child(versions)
+            .children(rename)
             .child(div().flex_1().min_w_0().min_h_0().child(body))
             .child(status_bar)
     }
@@ -212,7 +224,8 @@ impl WorkspaceView {
         let split_label = view.split_mode_label();
         let reports_all_changes = view.reports_all_changes();
         let line_stats = view.line_stats(cx);
-        let navigable = ready && (line_stats.additions() > 0 || line_stats.deletions() > 0);
+        let has_changes = line_stats.additions() > 0 || line_stats.deletions() > 0;
+        let searchable = ready && view.has_source_lines(cx);
         let showing_images = matches!(self.patch_status, PatchStatus::Images(_));
         let current_text = ready && view.fingerprint().is_some() && !view.is_refreshing_patch();
         let block_selector = (!showing_images)
@@ -320,7 +333,7 @@ impl WorkspaceView {
                     .icon(IconName::Search)
                     .accessibility_label(i18n::search_diff())
                     .tooltip(i18n::search_diff_tip())
-                    .disabled(!navigable)
+                    .disabled(!searchable)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.diff_view.update(cx, |view, cx| view.show_search(window, cx));
                     }))
@@ -362,7 +375,7 @@ impl WorkspaceView {
             }))
             .child(div().flex_1().min_w_0())
             .children(
-                (navigable && reports_all_changes)
+                (ready && has_changes && reports_all_changes)
                     .then(|| total_line_stats("diff-line-totals", line_stats, cx)),
             )
             .children(file_index_button)
@@ -516,6 +529,28 @@ impl WorkspaceView {
             _ => row.child(version().child(format!("{original} → {modified}"))),
         }
     }
+}
+
+fn rename_notice(label: impl Into<SharedString>, cx: &App) -> Div {
+    let label = label.into();
+    div()
+        .flex_shrink_0()
+        .min_w_0()
+        .px_3()
+        .py_1()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .text_sm()
+        .text_color(cx.theme().foreground)
+        .child(
+            div()
+                .id("diff-rename-notice")
+                .role(Role::Label)
+                .aria_label(label.clone())
+                .truncate()
+                .child(label.clone())
+                .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx)),
+        )
 }
 
 fn image_diff_versions(

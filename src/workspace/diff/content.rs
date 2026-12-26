@@ -93,14 +93,8 @@ impl DiffView {
 
     fn render_unified(&self, snapshot: ToolSnapshot, cx: &Context<Self>) -> AnyElement {
         let view = cx.weak_entity();
-        let text_patch = self
-            .state
-            .read(cx)
-            .files()
-            .iter()
-            .any(|file| file.additions() > 0 || file.deletions() > 0);
         let mut diff = Diff::new(&self.state)
-            .header_visible(!text_patch)
+            .header_visible(!self.has_source_lines(cx))
             .soft_wrap(settings::wrap_diff_lines(cx))
             .hunk_separator(DiffHunkSeparator::LineInfo)
             .change_indicator(DiffChangeIndicator::Bars)

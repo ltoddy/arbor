@@ -210,6 +210,7 @@ messages! {
     delta_deleted: ("删除", "Deleted"),
     delta_modified: ("修改", "Modified"),
     delta_renamed: ("重命名", "Renamed"),
+    diff_renamed(path): ("重命名：{path}", "Renamed: {path}"),
     delta_copied: ("复制", "Copied"),
     delta_type: ("类型", "Type"),
     delta_untracked: ("未跟踪", "Untracked"),
