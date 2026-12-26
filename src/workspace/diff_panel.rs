@@ -14,7 +14,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, Context, Div, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img,
+    SharedString, Size, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window,
+    div, img, relative, size,
 };
 
 use crate::repository::{ChangeGroup, FileChange, ImageDiff, ImageSide};
@@ -126,26 +127,27 @@ impl WorkspaceView {
                 let _ = view.update(cx, |_, cx| cx.notify());
             });
         }
-        let versions = if let PatchStatus::Images(images) = &self.patch_status {
-            image_diff_versions(images, original.into(), modified.clone(), cx)
-        } else {
-            self.versions(original, modified.clone(), cx)
-        };
-        let body = match &self.patch_status {
-            PatchStatus::Ready { .. } => self.diff_view.clone().into_any_element(),
+        let text_versions = || self.versions(original, modified.clone(), cx);
+        let (versions, body) = match &self.patch_status {
             PatchStatus::Images(images) => {
-                render_images(images, original, modified, cx).into_any_element()
+                let preview = ImageDiffPreview::new(images, original, modified);
+                (preview.versions(cx), preview.body(cx).into_any_element())
+            },
+            PatchStatus::Ready { .. } => {
+                (text_versions(), self.diff_view.clone().into_any_element())
             },
             PatchStatus::Loading => {
-                message_panel(i18n::reading_changes(), "", cx).into_any_element()
+                (text_versions(), message_panel(i18n::reading_changes(), "", cx).into_any_element())
             },
-            PatchStatus::Error(error) => {
-                message_panel(i18n::couldnt_show_diff(), error.clone(), cx).into_any_element()
-            },
-            PatchStatus::Unavailable | PatchStatus::Empty => {
+            PatchStatus::Error(error) => (
+                text_versions(),
+                message_panel(i18n::couldnt_show_diff(), error.clone(), cx).into_any_element(),
+            ),
+            PatchStatus::Unavailable | PatchStatus::Empty => (
+                text_versions(),
                 message_panel(i18n::no_textual_diff(), i18n::refresh_file_changed(), cx)
-                    .into_any_element()
-            },
+                    .into_any_element(),
+            ),
         };
         let status_bar = self.diff_status_bar(path, previous_path, cx);
         let rename = previous_path
@@ -553,76 +555,83 @@ fn rename_notice(label: impl Into<SharedString>, cx: &App) -> Div {
         )
 }
 
-fn image_diff_versions(
-    images: &ImageDiff,
-    original: SharedString,
-    modified: SharedString,
-    cx: &App,
-) -> Div {
-    let version = |title| div().px_1p5().py_1().truncate().child(title);
-    image_columns(images, version(original), version(modified), cx)
-        .flex_shrink_0()
-        .text_xs()
-        .text_color(cx.theme().muted_foreground)
-        .border_b_1()
-        .border_color(cx.theme().border)
+struct ImageDiffPreview<'a> {
+    images: &'a ImageDiff,
+    before: SharedString,
+    after: SharedString,
 }
 
-fn render_images(
-    images: &ImageDiff,
-    original: &'static str,
-    modified: SharedString,
-    cx: &App,
-) -> Div {
-    image_columns(
-        images,
-        render_image_side(images.original(), "image-original", original.into(), cx),
-        render_image_side(images.modified(), "image-modified", modified, cx),
-        cx,
-    )
-    .size_full()
-    .overflow_hidden()
-}
+impl<'a> ImageDiffPreview<'a> {
+    fn new(images: &'a ImageDiff, original: &'static str, modified: SharedString) -> Self {
+        Self {
+            images,
+            before: i18n::image_before(original).into(),
+            after: i18n::image_after(modified).into(),
+        }
+    }
 
-fn image_columns(
-    images: &ImageDiff,
-    original: impl IntoElement,
-    modified: impl IntoElement,
-    cx: &App,
-) -> Div {
-    let column = || div().flex_1().min_w_0().min_h_0();
-    let show_original = !images.original().is_missing();
-    let show_modified = !images.modified().is_missing();
-    h_flex().items_stretch().children(show_original.then(|| column().child(original))).children(
-        show_modified.then(|| {
-            let column = column();
-            let column = if show_original {
-                column.border_l_1().border_color(cx.theme().border)
-            } else {
-                column
-            };
-            column.child(modified)
-        }),
-    )
+    fn versions(&self, cx: &App) -> Div {
+        let version = |title| div().px_3().py_1().truncate().child(title);
+        self.columns(version(self.before.clone()), version(self.after.clone()), cx)
+            .flex_shrink_0()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .border_b_1()
+            .border_color(cx.theme().border)
+    }
+
+    fn body(&self, cx: &App) -> Div {
+        let original = self.images.original();
+        let modified = self.images.modified();
+        let comparison_size =
+            [original, modified].into_iter().fold(size(1, 1), |largest, side| match side {
+                ImageSide::Ready { width, height, .. } => largest.max(&size(*width, *height)),
+                _ => largest,
+            });
+        self.columns(
+            render_image_side(original, "image-original", self.before.clone(), comparison_size, cx),
+            render_image_side(modified, "image-modified", self.after.clone(), comparison_size, cx),
+            cx,
+        )
+        .size_full()
+        .overflow_hidden()
+    }
+
+    fn columns(&self, original: impl IntoElement, modified: impl IntoElement, cx: &App) -> Div {
+        let column = || div().flex_1().min_w_0().min_h_0();
+        let show_original = !self.images.original().is_missing();
+        let show_modified = !self.images.modified().is_missing();
+        h_flex()
+            .items_stretch()
+            .children(show_original.then(|| column().child(original)))
+            .children(
+                (show_original && show_modified)
+                    .then(|| div().flex_shrink_0().border_l_1().border_color(cx.theme().border)),
+            )
+            .children(show_modified.then(|| column().child(modified)))
+    }
 }
 
 fn render_image_side(
     side: &ImageSide,
     id: &'static str,
     version: SharedString,
+    comparison_size: Size<u32>,
     cx: &App,
 ) -> impl IntoElement {
     let pane = v_flex().size_full().min_h_0().p_3();
     match side {
         ImageSide::Ready { image, width, height } => pane
             .child(
-                div().flex_1().min_h_0().overflow_hidden().child(
+                h_flex().flex_1().min_h_0().justify_center().overflow_hidden().child(
                     img(image.clone())
                         .id(id)
                         .role(Role::Image)
                         .accessibility_id(id)
                         .aria_label(version)
-                        .size_full()
+                        .flex_none()
+                        .w(relative(*width as f32 / comparison_size.width as f32))
+                        .h(relative(*height as f32 / comparison_size.height as f32))
                         .object_fit(ObjectFit::Contain),
                 ),
             )
