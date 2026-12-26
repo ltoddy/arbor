@@ -1,5 +1,6 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use git2::Delta;
 use gpui_kit::component::checkbox::Checkbox;
@@ -8,8 +9,8 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _, h_flex,
 };
 use gpui_kit::{
-    App, AppContext as _, Context, Div, Entity, Focusable as _, IntoElement, ParentElement as _,
-    SharedString, Styled as _, WeakEntity, Window, div,
+    App, AppContext as _, Context, Div, Entity, Focusable as _, Instant, IntoElement,
+    ParentElement as _, SharedString, Styled as _, WeakEntity, Window, canvas, div, fill,
 };
 
 use crate::i18n;
@@ -17,9 +18,56 @@ use crate::repository::{ChangeGroup, FileChange, LineStats, RepositorySnapshot};
 use crate::workspace::WorkspaceView;
 use crate::workspace::labels::{file_status_trailing, total_line_stats};
 
+const ARRIVAL_DURATION: Duration = Duration::from_millis(220);
+const ARRIVAL_OPACITY: f32 = 0.19;
+
 #[derive(Default)]
 pub struct FileList {
     worktree: Option<WorktreeFiles>,
+    arrival: Option<FileArrival>,
+}
+
+#[derive(Debug)]
+struct FileArrival {
+    path: PathBuf,
+    group: ChangeGroup,
+    started: Instant,
+}
+
+impl FileArrival {
+    fn new(path: PathBuf, group: ChangeGroup, cx: &App) -> Self {
+        Self { path, group, started: cx.background_executor().now() }
+    }
+
+    fn highlight(&self, file: &FileChange, cx: &App) -> Option<impl IntoElement + use<>> {
+        if cx.reduce_motion() || self.path != file.path() || self.group != file.group() {
+            return None;
+        }
+        let elapsed = cx.background_executor().now().saturating_duration_since(self.started);
+        if elapsed >= ARRIVAL_DURATION {
+            return None;
+        }
+        let color = match self.group {
+            ChangeGroup::Staged => cx.theme().success,
+            ChangeGroup::Unstaged => cx.theme().info,
+        };
+        let progress = elapsed.as_secs_f32() / ARRIVAL_DURATION.as_secs_f32();
+        let color = color.opacity(ARRIVAL_OPACITY * (1. - progress * progress));
+        let radius = cx.theme().radius;
+        Some(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| {
+                    if !bounds.intersect(&window.content_mask().bounds).is_empty() {
+                        window.paint_quad(fill(bounds, color).corner_radii(radius));
+                        window.request_animation_frame();
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+    }
 }
 
 struct WorktreeFiles {
@@ -29,8 +77,29 @@ struct WorktreeFiles {
 }
 
 impl FileList {
-    pub fn new(repository: Rc<RepositorySnapshot>, owner: WeakEntity<WorkspaceView>) -> Self {
-        Self { worktree: Some(WorktreeFiles::new(repository, owner)) }
+    pub fn set_repository(
+        &mut self,
+        repository: Rc<RepositorySnapshot>,
+        owner: WeakEntity<WorkspaceView>,
+    ) {
+        if self.worktree.as_ref().is_none_or(|files| files.repository.root() != repository.root()) {
+            self.clear_arrival();
+        }
+        self.worktree = Some(WorktreeFiles::new(repository, owner));
+    }
+
+    pub fn show_arrival(&mut self, path: PathBuf, group: ChangeGroup, cx: &App) {
+        self.arrival = if !cx.reduce_motion()
+            && self.index_for_path_in_section(&path, change_section(group)).is_some()
+        {
+            Some(FileArrival::new(path, group, cx))
+        } else {
+            None
+        };
+    }
+
+    pub fn clear_arrival(&mut self) {
+        self.arrival = None;
     }
 
     pub fn state(window: &mut Window, cx: &mut App) -> Entity<ListState<Self>> {
@@ -143,7 +212,9 @@ impl ListDelegate for FileList {
         cx: &mut Context<ListState<Self>>,
     ) -> Option<Self::Item> {
         let files = self.worktree.as_ref()?;
-        Some(files.render_file(files.section(ix.section).get(ix.row)?, cx))
+        let file = files.section(ix.section).get(ix.row)?;
+        let highlight = self.arrival.as_ref().and_then(|arrival| arrival.highlight(file, cx));
+        Some(files.render_file(file, highlight, cx))
     }
 
     fn item_accessibility_label(&self, ix: IndexPath, _: &App) -> Option<SharedString> {
@@ -189,7 +260,12 @@ impl WorktreeFiles {
         }
     }
 
-    fn render_file(&self, file: &FileChange, cx: &App) -> ListItem {
+    fn render_file(
+        &self,
+        file: &FileChange,
+        highlight: Option<impl IntoElement>,
+        cx: &App,
+    ) -> ListItem {
         let id = SharedString::from(format!("{:?}:{:?}", file.group(), file.path()));
         let inclusion = self.inclusion_checkbox(id.as_str(), file, cx);
         let path = file.path();
@@ -199,7 +275,7 @@ impl WorktreeFiles {
             .filter(|path| !path.as_os_str().is_empty())
             .map(|path| path.display().to_string());
         file_row(id, file.status(), cx, |row| {
-            row.text_sm().child(inclusion).child(
+            row.relative().text_sm().children(highlight).child(inclusion).child(
                 h_flex()
                     .gap_2()
                     .flex_1()

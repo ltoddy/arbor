@@ -192,7 +192,7 @@ pub fn visible_changes(
     &remaining[..count]
 }
 
-fn clipped_band(
+pub fn clipped_band(
     bounds: Bounds<Pixels>,
     clip: Bounds<Pixels>,
     left: Range<Pixels>,

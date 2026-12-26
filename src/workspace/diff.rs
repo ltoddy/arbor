@@ -13,6 +13,7 @@ use gpui_kit::{
     div,
 };
 
+use self::block_feedback::BlockFeedback;
 pub use self::prepared::PreparedDiff;
 use self::prepared::SplitSource;
 use self::split::{CENTERED_SPLIT, SplitChanged, SplitDiff, SplitSelection};
@@ -21,6 +22,7 @@ use self::unified_overview::UnifiedOverview;
 use crate::repository::{ChangeGroup, DiffAction, DiffExtent, DiffPatch, LineStats};
 use crate::{i18n, theme};
 
+mod block_feedback;
 mod content;
 mod patch_actions;
 mod prepared;
@@ -68,6 +70,7 @@ pub struct DiffChangeApplied {
     group: ChangeGroup,
     action: DiffAction,
     success: bool,
+    block_destination: Option<ChangeGroup>,
 }
 
 impl DiffChangeApplied {
@@ -79,7 +82,20 @@ impl DiffChangeApplied {
     ) -> Self {
         let root = root.into();
         let path = path.into();
-        Self { root, path, group, action, success: true }
+        Self { root, path, group, action, success: true, block_destination: None }
+    }
+
+    fn for_block(mut self) -> Self {
+        self.block_destination = match self.action {
+            DiffAction::Stage => Some(ChangeGroup::Staged),
+            DiffAction::Unstage => Some(ChangeGroup::Unstaged),
+            DiffAction::DiscardBlock => None,
+        };
+        self
+    }
+
+    pub fn block_destination(&self) -> Option<ChangeGroup> {
+        self.block_destination
     }
 
     fn needs_revalidation(
@@ -161,6 +177,9 @@ pub struct DiffView {
     selection_snapshot: Option<DiffLineRange>,
     selected_count: usize,
     current_block: Option<usize>,
+    block_feedback: Option<Entity<BlockFeedback>>,
+    pending_stage_feedback: Option<DiffLinePosition>,
+    pending_stage_destination: Option<DiffLinePosition>,
     location: Option<DiffLinePosition>,
     search_input: Entity<InputState>,
     _search_subscription: Subscription,
@@ -214,6 +233,9 @@ impl DiffView {
             selection_snapshot: None,
             selected_count: 0,
             current_block: None,
+            block_feedback: None,
+            pending_stage_feedback: None,
+            pending_stage_destination: None,
             location: None,
             search_input,
             _search_subscription: search_subscription,
@@ -242,10 +264,16 @@ impl DiffView {
             && self.target.as_ref() == Some(&target);
         let fingerprint = prepared.fingerprint();
         if preserve && self.has_patch(fingerprint) {
+            if self.patch_refresh.is_none() {
+                self.pending_stage_destination = None;
+                self.fade_pending_stage(cx);
+            }
             return;
         }
         self.patch_refresh = None;
         if preserve && fingerprint.is_some() && fingerprint == self.fingerprint() {
+            self.pending_stage_destination = None;
+            self.fade_pending_stage(cx);
             cx.notify();
             return;
         }
@@ -292,12 +320,22 @@ impl DiffView {
                     }
                 } else if let Some(refresh) = &mut this.patch_refresh {
                     refresh.task = None;
+                    this.fade_pending_stage(cx);
                     cx.notify();
                 }
             });
         });
         self.patch_refresh = Some(PatchRefresh::new(prepared, task));
         cx.notify();
+    }
+
+    fn fade_pending_stage(&mut self, cx: &mut Context<Self>) {
+        if let Some(marker) = self.pending_stage_feedback.take()
+            && !cx.reduce_motion()
+        {
+            self.show_block_fade(&marker, None, DiffAction::Stage, cx);
+            cx.notify();
+        }
     }
 
     fn install_patch(
@@ -309,6 +347,8 @@ impl DiffView {
         cx: &mut Context<Self>,
     ) {
         let old_split = preserve.then(|| self.split_entity().cloned()).flatten();
+        let stage_destination = self.pending_stage_destination.take().filter(|_| preserve);
+        let staged_marker = self.pending_stage_feedback.take().filter(|_| !cx.reduce_motion());
         let old_state = self.state.read(cx);
         let location = preserve.then(|| self.location.clone()).flatten();
         let visible = if !preserve || document.is_some() {
@@ -320,6 +360,9 @@ impl DiffView {
         };
 
         self.revision += 1;
+        if !preserve || (old_split.is_some() && document.is_none()) {
+            self.block_feedback = None;
+        }
         self.reset_document_interaction();
         self.reset_split();
         let files = prepared.install(self);
@@ -330,8 +373,19 @@ impl DiffView {
             self.mode = DiffMode::Split;
             self.sync_split_context(cx);
             old_split.and_then(|old| {
-                self.split_entity()?
-                    .update(cx, |split, cx| split.restore_viewport(&old, window, cx))
+                let split = self.split_entity()?;
+                let restored =
+                    split.update(cx, |split, cx| split.restore_viewport(&old, window, cx));
+                if let Some(marker) = staged_marker {
+                    let old = old.read(cx);
+                    let shape = split
+                        .read(cx)
+                        .stage_transfer_from(old, &marker, window, cx)
+                        .or_else(|| old.block_feedback_shape(&marker, cx));
+                    self.block_feedback = shape
+                        .map(|shape| cx.new(|cx| BlockFeedback::new(shape, DiffAction::Stage, cx)));
+                }
+                restored
             })
         } else {
             let position = visible.filter(|position| self.state.read(cx).has_line(position));
@@ -341,7 +395,11 @@ impl DiffView {
             position
         };
         if preserve {
-            if let Some(position) = restored.or_else(|| {
+            if let Some(position) = stage_destination.filter(|position| {
+                self.block_at(position).is_some() && self.has_position(position, cx)
+            }) {
+                self.advance_after_stage(position, window, cx);
+            } else if let Some(position) = restored.or_else(|| {
                 let position = location.filter(|position| self.has_position(position, cx))?;
                 self.reveal_position(position.clone(), cx);
                 Some(position)
@@ -354,6 +412,38 @@ impl DiffView {
             self.update_search(cx);
         }
         cx.notify();
+    }
+
+    fn advance_after_stage(
+        &mut self,
+        position: DiffLinePosition,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_location(position.clone(), cx);
+        let Some(split) = self.split_entity() else {
+            self.reveal_position(position, cx);
+            return;
+        };
+        let animation =
+            self.block_feedback.as_ref().map(|feedback| feedback.read(cx).remaining(cx));
+        let Some(delay) = animation.filter(|delay| !delay.is_zero()) else {
+            split.update(cx, |split, cx| split.reveal_after_layout(position, cx));
+            return;
+        };
+        let revision = self.revision;
+        cx.spawn_in(window, async move |view, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = view.update_in(cx, |this, _, cx| {
+                if this.revision == revision
+                    && this.location.as_ref() == Some(&position)
+                    && let Some(split) = this.split_entity()
+                {
+                    split.update(cx, |split, cx| split.reveal_after_layout(position, cx));
+                }
+            });
+        })
+        .detach();
     }
 
     fn has_position(&self, position: &DiffLinePosition, cx: &App) -> bool {
@@ -385,6 +475,9 @@ impl DiffView {
         self.revision += 1;
         self.root.clear();
         self.target = None;
+        self.block_feedback = None;
+        self.pending_stage_feedback = None;
+        self.pending_stage_destination = None;
         self.patch = Arc::default();
         self.fingerprint = None;
         self.model = None;
@@ -484,6 +577,8 @@ impl DiffView {
     fn show_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
         if self.mode != mode {
             self.revision += 1;
+            self.block_feedback = None;
+            self.pending_stage_feedback = None;
             self.mode = mode;
             self.selected_scope = None;
             self.selection_snapshot = None;

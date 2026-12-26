@@ -6,13 +6,14 @@ use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::diff::{DiffLinePosition, DiffLineRange, DiffSide};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::{App, AppContext as _, Context, Styled as _, Window};
+use gpui_kit::{App, AppContext as _, Bounds, Context, Pixels, Styled as _, Window};
 use thiserror::Error;
 
 use crate::repository::{
     ChangeBlock, ChangeGroup, DiffAction, DiffPatch, DiffRequest, LineEndpoint, LineSelection,
     PatchError, PatchScope, SourceSide,
 };
+use crate::workspace::diff::block_feedback::{BlockFeedback, BlockFeedbackShape};
 use crate::workspace::diff::split::SplitSelection;
 use crate::workspace::diff::{DiffChangeApplied, DiffTarget, DiffView};
 use crate::{i18n, theme};
@@ -241,7 +242,7 @@ impl DiffView {
                     .on_click(move |_, window, cx| {
                         let _ = view.update(cx, |this, cx| {
                             if this.restore_tool_snapshot(&snapshot, cx) {
-                                this.request_change(action, scope, window, cx);
+                                this.request_change(action, scope, None, window, cx);
                             }
                         });
                     }),
@@ -321,6 +322,7 @@ impl DiffView {
                             this.request_change(
                                 DiffAction::discard_block(),
                                 ToolScope::block(),
+                                None,
                                 window,
                                 cx,
                             );
@@ -335,6 +337,7 @@ impl DiffView {
         &mut self,
         action: DiffAction,
         scope: ToolScope,
+        marker_bounds: Option<Bounds<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -360,6 +363,20 @@ impl DiffView {
         let Some(patch_scope) = self.scope_patch(scope) else {
             return;
         };
+        let marker = match (action, &patch_scope) {
+            (DiffAction::Stage | DiffAction::Unstage, PatchScope::Block(index)) => {
+                self.block_marker(*index, cx)
+            },
+            _ => None,
+        };
+        let next_block = match (action, &patch_scope) {
+            (DiffAction::Stage, PatchScope::Block(index)) => {
+                self.destination_after_stage(*index, cx)
+            },
+            _ => None,
+        };
+        let is_block = matches!(patch_scope, PatchScope::Block(_));
+        let revision = self.revision;
         let root = self.root.clone();
         let request = DiffRequest::new(
             root.clone(),
@@ -370,6 +387,9 @@ impl DiffView {
             action,
         );
         self.tool_error = None;
+        self.block_feedback = None;
+        self.pending_stage_feedback = None;
+        self.pending_stage_destination = None;
         let task = cx.background_spawn(async move {
             let started = std::time::Instant::now();
             let result = request.execute();
@@ -382,7 +402,30 @@ impl DiffView {
                 this.write_task = None;
                 match result {
                     Ok(()) => {
-                        cx.emit(DiffChangeApplied::new(root, target.path, group, action));
+                        if this.revision == revision {
+                            this.pending_stage_destination = next_block;
+                        }
+                        if this.revision == revision
+                            && !cx.reduce_motion()
+                            && let Some(marker) = marker
+                        {
+                            if action == DiffAction::Stage
+                                && let Some(split) = this.split_entity()
+                            {
+                                if this.block_count() > 1 {
+                                    this.pending_stage_feedback = Some(marker);
+                                } else {
+                                    let shape = split.read(cx).stage_departure(&marker, window, cx);
+                                    this.block_feedback = shape.map(|shape| {
+                                        cx.new(|cx| BlockFeedback::new(shape, action, cx))
+                                    });
+                                }
+                            } else {
+                                this.show_block_fade(&marker, marker_bounds, action, cx);
+                            }
+                        }
+                        let event = DiffChangeApplied::new(root, target.path, group, action);
+                        cx.emit(if is_block { event.for_block() } else { event });
                     },
                     Err(error) if error.needs_revalidation() => {
                         window.push_notification(
@@ -406,6 +449,20 @@ impl DiffView {
             });
         }));
         cx.notify();
+    }
+
+    pub fn show_block_fade(
+        &mut self,
+        marker: &DiffLinePosition,
+        marker_bounds: Option<Bounds<Pixels>>,
+        action: DiffAction,
+        cx: &mut Context<Self>,
+    ) {
+        let shape = match self.split_entity() {
+            Some(split) => split.read(cx).block_feedback_shape(marker, cx),
+            None => marker_bounds.map(BlockFeedbackShape::marker),
+        };
+        self.block_feedback = shape.map(|shape| cx.new(|cx| BlockFeedback::new(shape, action, cx)));
     }
 
     pub fn choose_block(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -450,6 +507,32 @@ impl DiffView {
         self.choose_block(next, cx);
     }
 
+    fn destination_after_stage(&self, index: usize, cx: &App) -> Option<DiffLinePosition> {
+        let model = self.model.as_ref()?;
+        let next = model.blocks().get(index + 1)?;
+        let (side, line) = if let Some(line) = next.modified() {
+            (DiffSide::Modified, line)
+        } else {
+            let staged = model.blocks().get(index)?;
+            let shift: i64 = model
+                .source_lines()
+                .iter()
+                .filter(|line| staged.contains(line.position()))
+                .map(|line| i64::from(line.origin() == '+') - i64::from(line.origin() == '-'))
+                .sum();
+            (DiffSide::Original, u32::try_from(i64::from(next.original()?) + shift).ok()?)
+        };
+        let path = self.state.read(cx).files().first()?.path().clone();
+        Some(DiffLinePosition::new(path, side, line as usize))
+    }
+
+    fn block_marker(&self, index: usize, cx: &App) -> Option<DiffLinePosition> {
+        let block = self.model.as_ref()?.blocks().get(index)?;
+        let (side, line) = preferred_line(block.modified(), block.original())?;
+        let path = self.state.read(cx).files().first()?.path().clone();
+        Some(DiffLinePosition::new(path, side, line as usize))
+    }
+
     fn marker_action(
         &self,
         snapshot: &ToolSnapshot,
@@ -474,6 +557,7 @@ impl DiffView {
         snapshot: &ToolSnapshot,
         position: DiffLinePosition,
         action: DiffAction,
+        marker_bounds: Option<Bounds<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -489,7 +573,7 @@ impl DiffView {
         } else if current == action {
             self.current_block = Some(index);
             self.location = Some(position);
-            self.request_change(action, ToolScope::block(), window, cx);
+            self.request_change(action, ToolScope::block(), marker_bounds, window, cx);
         }
     }
 }

@@ -111,6 +111,7 @@ pub struct WorkspaceView {
     snapshot_invalid: bool,
     patch_status: PatchStatus,
     advance_after_index: Option<FileChange>,
+    pending_file_arrival: Option<(PathBuf, ChangeGroup)>,
 }
 
 #[derive(Clone, Copy)]
@@ -252,6 +253,7 @@ impl WorkspaceView {
             snapshot_invalid: false,
             patch_status: PatchStatus::default(),
             advance_after_index: None,
+            pending_file_arrival: None,
         };
         if let Some(path) = path {
             view.load_repository(path, window, cx);
@@ -426,6 +428,12 @@ impl WorkspaceView {
         if self.repository_root() != Some(event.root()) {
             return;
         }
+        if self.show_sidebar
+            && !cx.reduce_motion()
+            && let Some(group) = event.block_destination()
+        {
+            self.pending_file_arrival = Some((event.path().to_owned(), group));
+        }
         self.refresh_worktree(window, cx);
         if event.is_success()
             && self.historical_diff.is_none()
@@ -592,6 +600,7 @@ impl WorkspaceView {
                     let _ = this.update_in(cx, |this, window, cx| {
                         this.repository_read = None;
                         this.advance_after_index = None;
+                        this.pending_file_arrival = None;
                         this.snapshot_invalid = true;
                         this.stats_lifetime = None;
                         if let Some(pending) = &mut this.pending_refresh {
@@ -673,6 +682,7 @@ impl WorkspaceView {
                     },
                     Err(error) => {
                         this.advance_after_index = None;
+                        this.pending_file_arrival = None;
                         match origin {
                             OpenOrigin::Explicit => this.show_repository_error(error, window, cx),
                             OpenOrigin::Recent => {
@@ -712,6 +722,7 @@ impl WorkspaceView {
             self.historical_diff = None;
             self.selected = None;
             self.advance_after_index = None;
+            self.pending_file_arrival = None;
             self.repository = None;
             self.files.update(cx, |list, cx| {
                 *list.delegate_mut() = FileList::default();
@@ -797,6 +808,15 @@ impl WorkspaceView {
             self.selected = selected;
             (changed, same_file)
         };
+        if let Some((path, group)) = self.pending_file_arrival.take()
+            && same_repository
+            && self.show_sidebar
+        {
+            self.files.update(cx, |list, cx| {
+                list.delegate_mut().show_arrival(path, group, cx);
+                cx.notify();
+            });
+        }
         if (same_repository || opened_early)
             && let Some((id, file)) = &self.historical_diff
         {
@@ -832,22 +852,23 @@ impl WorkspaceView {
         self.commit_panel.update(cx, |panel, cx| {
             panel.set_repository(Rc::clone(&repository), window, cx);
         });
-        let delegate = FileList::new(Rc::clone(&repository), cx.weak_entity());
+        let owner = cx.weak_entity();
         let previous = if same_repository { self.selected.as_ref() } else { None };
-        let index = self
-            .advance_after_index
-            .take()
-            .filter(|file| same_worktree_file(previous, Some(file)))
-            .and_then(|file| delegate.neighbor_after_removal(&file))
-            .or_else(|| delegate.initial_selection(previous));
-        let selected = index.and_then(|ix| delegate.file(ix)).cloned();
-        self.files.update(cx, |list, cx| {
-            *list.delegate_mut() = delegate;
+        let advance_after_index = self.advance_after_index.take();
+        let selected = self.files.update(cx, |list, cx| {
+            let delegate = list.delegate_mut();
+            delegate.set_repository(Rc::clone(&repository), owner);
+            let index = advance_after_index
+                .filter(|file| same_worktree_file(previous, Some(file)))
+                .and_then(|file| delegate.neighbor_after_removal(&file))
+                .or_else(|| delegate.initial_selection(previous));
+            let selected = index.and_then(|ix| delegate.file(ix)).cloned();
             if !same_repository || list.selected_index() != index {
                 list.set_selected_index(index, window, cx);
                 list.scroll_to_selected_item(window, cx);
             }
             cx.notify();
+            selected
         });
         self.repository = Some(repository);
         cx.notify();
@@ -1101,6 +1122,13 @@ impl WorkspaceView {
             self.focus.focus(window, cx);
         }
         self.show_sidebar = !self.show_sidebar;
+        if !self.show_sidebar {
+            self.pending_file_arrival = None;
+            self.files.update(cx, |list, cx| {
+                list.delegate_mut().clear_arrival();
+                cx.notify();
+            });
+        }
         cx.notify();
     }
 

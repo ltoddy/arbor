@@ -14,8 +14,8 @@ use gpui_kit::component::menu::{
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement as _, SharedString, Styled as _, WeakEntity, Window, div,
+    AnyElement, App, Bounds, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement as _, Pixels, SharedString, Styled as _, WeakEntity, Window, div,
 };
 
 use crate::repository::DiffAction;
@@ -69,7 +69,7 @@ impl DiffView {
                 .checked(action == DiffAction::Unstage)
                 .disabled(busy)
                 .when(!busy, |checkbox| checkbox.hover(move |style| style.bg(hover)))
-                .on_change(on_marker_action(&view, &snapshot, marker, action));
+                .on_change(on_marker_action(&view, &snapshot, marker, action, None));
             let mut row = h_flex().size_full().justify_center().gap_0p5();
             row = row.child(div().w_5().h_full().block_mouse_except_scroll().child(checkbox));
             if let Some(label) = &discard_label {
@@ -83,7 +83,7 @@ impl DiffView {
                             .accessibility_label(label.clone())
                             .tooltip(label.clone())
                             .disabled(busy)
-                            .on_click(on_marker_action(&view, &snapshot, marker, discard)),
+                            .on_click(on_marker_action(&view, &snapshot, marker, discard, None)),
                     ),
                 );
             }
@@ -115,14 +115,23 @@ impl DiffView {
             let view = cx.weak_entity();
             let label = SharedString::new_static(action_label(action));
             diff = diff.gutter_markers(markers).render_gutter_marker(move |marker, _, _| {
-                Button::new(marker.id().clone())
-                    .xsmall()
-                    .icon(action_icon(action))
-                    .accessibility_label(label.clone())
-                    .tooltip(label.clone())
-                    .disabled(busy)
-                    .on_click(on_marker_action(&view, &snapshot, marker, action))
-                    .ghost()
+                let bounds = Rc::new(Cell::new(None));
+                let on_click =
+                    on_marker_action(&view, &snapshot, marker, action, Some(bounds.clone()));
+                div()
+                    .child(
+                        Button::new(marker.id().clone())
+                            .xsmall()
+                            .icon(action_icon(action))
+                            .accessibility_label(label.clone())
+                            .tooltip(label.clone())
+                            .disabled(busy)
+                            .on_click(on_click)
+                            .ghost(),
+                    )
+                    .on_children_prepainted(move |children, _, _| {
+                        bounds.set(children.first().copied())
+                    })
             });
         }
         diff.size_full().into_any_element()
@@ -191,6 +200,9 @@ impl DiffView {
                 .children(self.overview.clone().map(|overview| overview.ruler()))
         };
         surface
+            .when_some(self.block_feedback.clone(), |surface, feedback| {
+                surface.child(div().absolute().inset_0().child(feedback))
+            })
             .context_menu(move |menu, _, cx| {
                 let Some(view) = view.upgrade() else {
                     return menu;
@@ -281,13 +293,22 @@ fn on_marker_action<E, S: Borrow<ToolSnapshot> + Clone + 'static>(
     snapshot: &S,
     marker: &DiffGutterMarker,
     action: DiffAction,
+    bounds: Option<Rc<Cell<Option<Bounds<Pixels>>>>>,
 ) -> impl Fn(&E, &mut Window, &mut App) + 'static + use<E, S> {
     let view = view.clone();
     let snapshot = snapshot.clone();
     let position = marker.position().clone();
     move |_, window, cx| {
         let _ = view.update(cx, |this, cx| {
-            this.apply_marker_action(snapshot.borrow(), position.clone(), action, window, cx);
+            let bounds = bounds.as_ref().and_then(|bounds| bounds.get());
+            this.apply_marker_action(
+                snapshot.borrow(),
+                position.clone(),
+                action,
+                bounds,
+                window,
+                cx,
+            );
         });
     }
 }

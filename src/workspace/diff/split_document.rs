@@ -181,6 +181,28 @@ impl SplitDocument {
         &self.changes
     }
 
+    pub fn context_on_original(&self, modified: &Range<usize>) -> Option<Range<usize>> {
+        if modified.end > self.row_count(DiffSide::Modified) {
+            return None;
+        }
+        let next = self.changes.partition_point(|band| {
+            let rows = &band.rows[1];
+            rows.end <= modified.start && rows.start < modified.start
+        });
+        let (left, right) = if let Some(band) = self.changes.get(next) {
+            if band.rows[1].start < modified.end
+                || (modified.is_empty() && band.rows[1].start == modified.start)
+            {
+                return None;
+            }
+            (band.rows[0].start, band.rows[1].start)
+        } else {
+            (self.row_count(DiffSide::Original), self.row_count(DiffSide::Modified))
+        };
+        let start = left.checked_sub(right - modified.start)?;
+        Some(start..start + modified.len())
+    }
+
     pub fn opposite_row(&self, side: DiffSide, row: f64) -> f64 {
         let from = side_index(side);
         let to = 1 - from;

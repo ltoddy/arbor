@@ -322,12 +322,14 @@ fn side_color(side: DiffSide, theme: &Theme) -> Hsla {
     }
 }
 
+pub const PANE_TAB_WIDTH: usize = 4;
+
 #[expect(
     clippy::field_reassign_with_default,
     reason = "TabSize only exposes its Default constructor"
 )]
 fn pane_tab_size() -> TabSize {
     let mut tab = TabSize::default();
-    tab.tab_size = 4;
+    tab.tab_size = PANE_TAB_WIDTH;
     tab
 }

@@ -16,8 +16,9 @@ use gpui_kit::{
     Subscription, Window, canvas, div, point, px, rems, size,
 };
 
+use crate::workspace::diff::block_feedback::{BlockFeedbackShape, TransferEndpoint};
 use crate::workspace::diff::split_connector::{band_y, boundary_lines, connector, visible_changes};
-use crate::workspace::diff::split_document::SplitDocument;
+use crate::workspace::diff::split_document::{ChangeBand, SplitDocument};
 use crate::workspace::diff::split_pane::SplitPane;
 use crate::workspace::diff::split_scroll::{Viewport, clamp_y, display_at, source_at};
 use crate::workspace::diff::viewport::split_anchor;
@@ -127,6 +128,87 @@ impl SplitDiff {
 
     pub fn search_document(&self) -> (Arc<SplitDocument>, SharedString) {
         (self.document.clone(), self.path.clone())
+    }
+
+    fn visible_band(&self, marker: &DiffLinePosition, cx: &App) -> Option<&ChangeBand> {
+        if marker.path() != &self.path {
+            return None;
+        }
+        let [original, modified] = SIDES.map(|side| self.editor(side).read(cx));
+        let bands = visible_changes(
+            self.document.changes(),
+            original.visible_row_range()?,
+            modified.visible_row_range()?,
+        );
+        bands.iter().find(|band| {
+            let new = band.rows(DiffSide::Modified);
+            let (side, row) = if new.is_empty() {
+                (DiffSide::Original, band.rows(DiffSide::Original).start)
+            } else {
+                (DiffSide::Modified, new.start)
+            };
+            marker.side() == side && marker.line() == row + 1
+        })
+    }
+
+    pub fn block_feedback_shape(
+        &self,
+        marker: &DiffLinePosition,
+        cx: &App,
+    ) -> Option<BlockFeedbackShape> {
+        self.band_feedback(self.visible_band(marker, cx)?, cx)
+    }
+
+    fn band_feedback(&self, band: &ChangeBand, cx: &App) -> Option<BlockFeedbackShape> {
+        let bounds = self.splitter_bounds.get();
+        let [left, right] =
+            SIDES.map(|side| band_y(self.editor(side).read(cx), &band.rows(side), bounds));
+        Some(BlockFeedbackShape::connector(bounds, left?, right?))
+    }
+
+    pub fn stage_departure(
+        &self,
+        marker: &DiffLinePosition,
+        window: &Window,
+        cx: &App,
+    ) -> Option<BlockFeedbackShape> {
+        let band = self.visible_band(marker, cx)?;
+        let endpoints =
+            SIDES.map(|side| TransferEndpoint::new(self.editor(side).downgrade(), band.rows(side)));
+        Some(BlockFeedbackShape::stage_departure(
+            self.band_feedback(band, cx)?,
+            endpoints,
+            self.editor(DiffSide::Modified).read(cx),
+            window,
+            cx,
+        ))
+    }
+
+    pub fn stage_transfer_from(
+        &self,
+        old: &Self,
+        marker: &DiffLinePosition,
+        window: &Window,
+        cx: &App,
+    ) -> Option<BlockFeedbackShape> {
+        let band = old.visible_band(marker, cx)?;
+        let fallback = old.band_feedback(band, cx)?;
+        let right = band.rows(DiffSide::Modified);
+        let left = self.document.context_on_original(&right)?;
+        let source = old.editor(DiffSide::Modified).read(cx);
+        if self.path != old.path
+            || right.is_empty()
+            || left.start != band.rows(DiffSide::Original).start
+            || source.text().slice_lines(right.clone())
+                != self.editor(DiffSide::Original).read(cx).text().slice_lines(left.clone())
+        {
+            return Some(fallback);
+        }
+        let endpoints = [
+            TransferEndpoint::new(self.editor(DiffSide::Original).downgrade(), left),
+            TransferEndpoint::new(self.editor(DiffSide::Modified).downgrade(), right),
+        ];
+        Some(BlockFeedbackShape::stage_transfer(fallback, endpoints, source, window, cx))
     }
 
     pub fn block_controls(
@@ -571,6 +653,7 @@ struct ScrollLink {
     layouts: [Option<Viewport>; 2],
     leader: DiffSide,
     reveal: Option<[f64; 2]>,
+    reveal_if_hidden: Option<DiffLinePosition>,
     restore: Option<[Option<PaneAnchor>; 2]>,
     settling_restore: bool,
 }
@@ -582,6 +665,7 @@ impl ScrollLink {
             layouts: [None; 2],
             leader,
             reveal: None,
+            reveal_if_hidden: None,
             restore: None,
             settling_restore: false,
         }
@@ -721,6 +805,9 @@ impl SplitDiff {
                         SIDES.map(|side| view.editor(side).read(cx).scroll_y_f64());
                     view.scroll.layouts =
                         SIDES.map(|side| Viewport::new(view.editor(side).read(cx)));
+                    if view.scroll.reveal_if_hidden.is_some() {
+                        cx.notify();
+                    }
                 }
             });
         });
@@ -790,6 +877,7 @@ impl SplitDiff {
         }
         self.scroll.restore = None;
         self.scroll.settling_restore = false;
+        self.scroll.reveal_if_hidden = None;
         let center = (pos.line() - 1) as f64 + 0.5;
         let mapped = self.document.opposite_row(side, center);
         let targets = SIDES.map(|s| if s == side { center } else { mapped });
@@ -797,6 +885,31 @@ impl SplitDiff {
         self.scroll.offsets = SIDES.map(|s| self.editor(s).read(cx).scroll_y_f64());
         self.scroll.reveal = Some(targets);
         cx.notify();
+    }
+
+    pub fn reveal_after_layout(&mut self, position: DiffLinePosition, cx: &mut Context<Self>) {
+        self.scroll.reveal_if_hidden = Some(position);
+        cx.notify();
+    }
+
+    fn schedule_reveal_if_hidden(&self, window: &mut Window, cx: &Context<Self>) {
+        if self.scroll.reveal_if_hidden.is_none()
+            || self.scroll.restore.is_some()
+            || self.scroll.settling_restore
+        {
+            return;
+        }
+        cx.on_next_frame(window, |view, _, cx| {
+            let Some(position) = view.scroll.reveal_if_hidden.take() else { return };
+            let editor = view.editor(position.side()).read(cx);
+            let viewport = editor.input_bounds();
+            let visible = editor.row_bounds(position.line() - 1).is_some_and(|row| {
+                row.top() >= viewport.top() && row.bottom() <= viewport.bottom()
+            });
+            if !visible {
+                view.reveal(&position, cx);
+            }
+        });
     }
 
     fn schedule_reveal(&self, window: &mut Window, cx: &Context<Self>) {
@@ -861,6 +974,7 @@ impl Render for SplitDiff {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.schedule_reveal(window, cx);
         self.schedule_viewport_restore(window, cx);
+        self.schedule_reveal_if_hidden(window, cx);
         let panel = |side| {
             let pane = &self.panes[side_index(side)];
             div()
