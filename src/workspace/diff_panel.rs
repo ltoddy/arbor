@@ -223,7 +223,6 @@ impl WorkspaceView {
         let block_count = view.block_count();
         let ready = self.patch_status.is_ready();
         let split_available = ready && view.split_available() && !view.split_loading();
-        let split_label = view.split_mode_label();
         let reports_all_changes = view.reports_all_changes();
         let line_stats = view.line_stats(cx);
         let has_changes = line_stats.additions() > 0 || line_stats.deletions() > 0;
@@ -281,7 +280,7 @@ impl WorkspaceView {
                 .small()
                 .child(
                     Button::new("split")
-                        .label(split_label)
+                        .label(i18n::split())
                         .tooltip(i18n::split_diff())
                         .selected(mode == DiffMode::Split)
                         .disabled(!split_available),

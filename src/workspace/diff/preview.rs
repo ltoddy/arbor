@@ -56,19 +56,6 @@ impl DiffView {
         )
     }
 
-    pub fn split_mode_label(&self) -> &'static str {
-        if self.extent == DiffExtent::Regular
-            || self.split.entity().is_some()
-            || !self.split_available()
-        {
-            return crate::i18n::split();
-        }
-        match Language::current() {
-            Language::Chinese => "加载分栏",
-            Language::English => "Load split view",
-        }
-    }
-
     pub fn reports_all_changes(&self) -> bool {
         matches!(self.extent, DiffExtent::Regular | DiffExtent::Preview)
     }

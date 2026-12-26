@@ -383,7 +383,7 @@ impl DiffView {
         self.root = root;
         self.target = Some(target);
         self.install_patch(prepared, None, preserve, window, cx);
-        if presentation.mode == DiffMode::Split && self.extent == DiffExtent::Regular {
+        if presentation.mode == DiffMode::Split {
             self.set_mode(presentation.mode, window, cx);
         }
     }
