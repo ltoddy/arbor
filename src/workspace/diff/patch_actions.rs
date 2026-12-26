@@ -104,7 +104,7 @@ impl DiffView {
     }
 
     pub fn writes_busy(&self) -> bool {
-        self.writes_blocked || self.write_task.is_some()
+        self.writes_blocked || self.write_task.is_some() || self.patch_refresh.is_some()
     }
 
     pub fn set_writes_blocked(&mut self, blocked: bool, cx: &mut gpui_kit::Context<Self>) {
@@ -360,13 +360,6 @@ impl DiffView {
         let Some(patch_scope) = self.scope_patch(scope) else {
             return;
         };
-        let revision = self.revision;
-        let destination = match (&patch_scope, action) {
-            (PatchScope::Block(index), DiffAction::Stage) => {
-                self.destination_after_stage(*index, cx)
-            },
-            _ => None,
-        };
         let root = self.root.clone();
         let request = DiffRequest::new(
             root.clone(),
@@ -377,22 +370,21 @@ impl DiffView {
             action,
         );
         self.tool_error = None;
-        let task = cx.background_spawn(async move { request.execute() });
+        let task = cx.background_spawn(async move {
+            let started = std::time::Instant::now();
+            let result = request.execute();
+            crate::workspace::trace_git_phase("diff-write", started);
+            result
+        });
         self.write_task = Some(cx.spawn_in(window, async move |view, cx| {
             let result = task.await;
             let _ = view.update_in(cx, |this, window, cx| {
                 this.write_task = None;
                 match result {
                     Ok(()) => {
-                        if this.revision == revision {
-                            this.pending_stage_destination = destination;
-                        }
                         cx.emit(DiffChangeApplied::new(root, target.path, group, action));
                     },
                     Err(error) if error.needs_revalidation() => {
-                        if this.root == root && this.target.as_ref() == Some(&target) {
-                            this.pending_stage_destination = None;
-                        }
                         window.push_notification(
                             Notification::error(error.to_string()).autohide(false),
                             cx,
@@ -414,29 +406,6 @@ impl DiffView {
             });
         }));
         cx.notify();
-    }
-
-    fn destination_after_stage(
-        &self,
-        index: usize,
-        cx: &Context<Self>,
-    ) -> Option<DiffLinePosition> {
-        let model = self.model.as_ref()?;
-        let next = model.blocks().get(index + 1)?;
-        let path = self.state.read(cx).files().first()?.path().clone();
-        let (side, line) = if let Some(line) = next.modified() {
-            (DiffSide::Modified, line)
-        } else {
-            let staged = model.blocks().get(index)?;
-            let shift = model
-                .source_lines()
-                .iter()
-                .filter(|line| staged.contains(line.position()))
-                .map(|line| i64::from(line.origin() == '+') - i64::from(line.origin() == '-'))
-                .sum::<i64>();
-            (DiffSide::Original, u32::try_from(i64::from(next.original()?) + shift).ok()?)
-        };
-        Some(DiffLinePosition::new(path, side, line as usize))
     }
 
     pub fn choose_block(&mut self, index: usize, cx: &mut Context<Self>) {

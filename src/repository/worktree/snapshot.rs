@@ -226,9 +226,7 @@ impl Worktree {
     pub fn change_diff(&self, change: &FileChange) -> Result<FileDiff, RepositoryError> {
         let error_path = || self.root.join(change.path());
         check_diff_status(change.status, error_path)?;
-        let operation_diff = self
-            .diff_change(change, PATCH_CONTEXT_LINES)
-            .map_err(|source| RepositoryError::git("read diff", error_path(), source))?;
+        let operation_diff = self.operation_diff(change)?;
         let deltas = operation_diff.deltas().enumerate().filter_map(|(index, delta)| {
             if delta_path(&delta) != Some(change.path()) {
                 return None;
@@ -245,11 +243,6 @@ impl Worktree {
             Some(Ok((index, delta)))
         });
         let deltas = deltas.collect::<Result<Vec<_>, _>>()?;
-        if let [(_, delta)] = deltas.as_slice()
-            && let Some(images) = self.image_diff(delta, Some(change.group()))
-        {
-            return Ok(images.into());
-        }
         let index = match deltas.as_slice() {
             [] => None,
             [(index, _)] => Some(*index),
@@ -261,6 +254,48 @@ impl Worktree {
                 ));
             },
         };
+        self.collect_change_diff(change, &operation_diff, index)
+    }
+
+    pub fn refresh_modified_diff(
+        &self,
+        change: &FileChange,
+    ) -> Result<Option<FileDiff>, RepositoryError> {
+        if change.status() != Delta::Modified {
+            return Ok(None);
+        }
+        let diff = self.operation_diff(change)?;
+        let mut deltas = diff.deltas();
+        let Some(delta) = deltas.next() else { return Ok(None) };
+        if deltas.next().is_some()
+            || delta.old_file().path() != Some(change.path())
+            || delta.new_file().path() != Some(change.path())
+            || !matches!(delta.old_file().mode(), FileMode::Blob | FileMode::BlobExecutable)
+            || delta.old_file().mode() != delta.new_file().mode()
+            || FileChange::from_delta(change.group(), &delta).as_ref() != Some(change)
+        {
+            return Ok(None);
+        }
+        self.collect_change_diff(change, &diff, Some(0)).map(Some)
+    }
+
+    fn operation_diff(&self, change: &FileChange) -> Result<Diff<'_>, RepositoryError> {
+        self.diff_change(change, PATCH_CONTEXT_LINES).map_err(|source| {
+            RepositoryError::git("read diff", self.root.join(change.path()), source)
+        })
+    }
+
+    fn collect_change_diff(
+        &self,
+        change: &FileChange,
+        operation_diff: &Diff<'_>,
+        index: Option<usize>,
+    ) -> Result<FileDiff, RepositoryError> {
+        if let Some(delta) = index.and_then(|index| operation_diff.get_delta(index))
+            && let Some(images) = self.image_diff(&delta, Some(change.group()))
+        {
+            return Ok(images.into());
+        }
         let source = match change.group() {
             ChangeGroup::Staged => PatchSource::staged(),
             ChangeGroup::Unstaged => PatchSource::unstaged(),
@@ -269,10 +304,10 @@ impl Worktree {
         let selected = change.clone();
         DiffBundle::collect(
             &self.repository,
-            &operation_diff,
+            operation_diff,
             index,
             source,
-            error_path,
+            || self.root.join(change.path()),
             move |check| {
                 let worktree = Worktree::open(&root)?;
                 let error_path = || root.join(selected.path());

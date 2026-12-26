@@ -27,7 +27,6 @@ pub enum PatchStatus {
     Empty,
     Loading,
     Ready {
-        fingerprint: Option<u64>,
         needs_layout_frame: bool,
     },
     Images(ImageDiff),
@@ -40,12 +39,12 @@ impl PatchStatus {
         Self::Loading
     }
 
-    pub fn ready(&self, fingerprint: Option<u64>) -> Self {
+    pub fn ready(&self) -> Self {
         let needs_layout_frame = match self {
             Self::Ready { needs_layout_frame, .. } => *needs_layout_frame,
             _ => true,
         };
-        Self::Ready { fingerprint, needs_layout_frame }
+        Self::Ready { needs_layout_frame }
     }
 
     pub fn take_layout_frame(&mut self) -> bool {
@@ -69,13 +68,6 @@ impl PatchStatus {
 
     pub fn is_ready(&self) -> bool {
         matches!(self, Self::Ready { .. })
-    }
-
-    pub fn fingerprint(&self) -> Option<u64> {
-        match self {
-            Self::Ready { fingerprint, .. } => *fingerprint,
-            _ => None,
-        }
     }
 
     pub fn error(error: &impl Display) -> Self {
@@ -222,6 +214,7 @@ impl WorkspaceView {
         let line_stats = view.line_stats(cx);
         let navigable = ready && (line_stats.additions() > 0 || line_stats.deletions() > 0);
         let showing_images = matches!(self.patch_status, PatchStatus::Images(_));
+        let current_text = ready && view.fingerprint().is_some() && !view.is_refreshing_patch();
         let block_selector = (!showing_images)
             .then(|| self.diff_view.update(cx, |view, cx| view.block_selector(cx)));
         let file_commands_busy = self.file_commands_busy(cx);
@@ -233,7 +226,7 @@ impl WorkspaceView {
                 .disabled(
                     file_commands_busy
                         || self.patch_task.is_some()
-                        || (!showing_images && self.patch_status.fingerprint().is_none()),
+                        || (!showing_images && !current_text),
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.confirm_discard(window, cx)))
         });
@@ -394,6 +387,7 @@ impl WorkspaceView {
         if self.file_commands_busy(cx)
             || self.patch_task.is_some()
             || self.patch_status.is_loading()
+            || self.diff_view.read(cx).is_refreshing_patch()
         {
             return;
         }

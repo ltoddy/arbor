@@ -20,6 +20,7 @@ use crate::workspace::diff::split_connector::{band_y, boundary_lines, connector,
 use crate::workspace::diff::split_document::SplitDocument;
 use crate::workspace::diff::split_pane::SplitPane;
 use crate::workspace::diff::split_scroll::{Viewport, clamp_y, display_at, source_at};
+use crate::workspace::diff::viewport::split_anchor;
 use crate::workspace::diff::{SIDES, side_index, side_opposite};
 
 const CONNECTOR_WIDTH: Rems = rems(2.75);
@@ -570,20 +571,171 @@ struct ScrollLink {
     layouts: [Option<Viewport>; 2],
     leader: DiffSide,
     reveal: Option<[f64; 2]>,
+    restore: Option<[Option<PaneAnchor>; 2]>,
+    settling_restore: bool,
 }
 
 impl ScrollLink {
     fn new(leader: DiffSide) -> Self {
-        Self { offsets: [0.; 2], layouts: [None; 2], leader, reveal: None }
+        Self {
+            offsets: [0.; 2],
+            layouts: [None; 2],
+            leader,
+            reveal: None,
+            restore: None,
+            settling_restore: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PaneAnchor {
+    row: usize,
+    x: Pixels,
+    y: Pixels,
+}
+
+impl PaneAnchor {
+    fn new(row: usize, x: Pixels, y: Pixels) -> Self {
+        Self { row, x, y }
+    }
+
+    fn apply(
+        self,
+        display: usize,
+        height: Pixels,
+        state: &mut EditorState,
+        cx: &mut Context<EditorState>,
+    ) {
+        let y = f64::from(f32::from(self.y)) - f64::from(f32::from(height)) * display as f64;
+        state.set_scroll_offset(point(self.x, px(0.)), cx);
+        state.set_scroll_y_f64(y, cx);
     }
 }
 
 impl SplitDiff {
+    pub fn has_position(&self, position: &DiffLinePosition) -> bool {
+        position.path() == &self.path
+            && (1..=self.rows[side_index(position.side())]).contains(&position.line())
+    }
+
+    fn visible_lines(&self, side: DiffSide, cx: &App) -> Vec<(usize, Pixels)> {
+        let editor = self.editor(side).read(cx);
+        let bounds = editor.input_bounds();
+        let map = editor.display_map();
+        let Some(viewport) = Viewport::new(editor) else { return Vec::new() };
+        let first = (-editor.scroll_y_f64() / viewport.line_height()).max(0.).floor() as usize;
+        let mut lines = Vec::new();
+        for display_row in first..map.display_row_count() {
+            if map.is_spacer_row(display_row) {
+                continue;
+            }
+            let row = map.display_row_to_buffer_line(display_row);
+            if row >= self.rows[side_index(side)] {
+                break;
+            }
+            let Some(line) = editor.row_bounds(row) else { break };
+            if line.top() >= bounds.bottom() {
+                break;
+            }
+            if line.bottom() > bounds.top() {
+                lines.push((row, line.top() - bounds.top()));
+            }
+        }
+        lines
+    }
+
+    pub fn top_visible_line(&self, cx: &App) -> Option<DiffLinePosition> {
+        let side = self.scroll.leader;
+        let (row, _) = *self.visible_lines(side, cx).first()?;
+        Some(self.position(side, row))
+    }
+
+    pub fn restore_viewport(
+        &mut self,
+        old: &Entity<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<DiffLinePosition> {
+        let old = old.read(cx);
+        if self.path != old.path {
+            return None;
+        }
+        let (active, leader) = (old.active, old.scroll.leader);
+        let splitter_focused = old.splitter_focus.is_focused(window);
+        let pane_focused =
+            SIDES.into_iter().find(|side| old.editor(*side).focus_handle(cx).is_focused(window));
+        let measured = SIDES.map(|side| {
+            let editor = old.editor(side).read(cx);
+            let visible = old.visible_lines(side, cx);
+            let x = editor.scroll_offset().x;
+            let height = editor.line_height()?;
+            let (row, y) =
+                split_anchor(old.document.text(side), self.document.text(side), &visible)?;
+            Some((PaneAnchor::new(row, x, y), height))
+        });
+        self.active = pane_focused.unwrap_or(active);
+        if splitter_focused {
+            self.splitter_focus.focus(window, cx);
+        } else if pane_focused.is_some() {
+            self.focus_handle(cx).focus(window, cx);
+        }
+        self.scroll.leader =
+            if measured[side_index(leader)].is_some() { leader } else { side_opposite(leader) };
+        let (primary, _) = measured[side_index(self.scroll.leader)]?;
+        self.scroll.restore =
+            Some(measured.map(|measurement| measurement.map(|(anchor, _)| anchor)));
+        for (side, measurement) in SIDES.into_iter().zip(measured) {
+            if let Some((anchor, height)) = measurement {
+                self.editor(side)
+                    .update(cx, |state, cx| anchor.apply(anchor.row, height, state, cx));
+            }
+        }
+        Some(self.position(self.scroll.leader, primary.row))
+    }
+
+    fn schedule_viewport_restore(&self, window: &mut Window, cx: &Context<Self>) {
+        if self.scroll.restore.is_none() {
+            return;
+        }
+        cx.on_next_frame(window, |view, window, cx| {
+            let Some(anchors) = view.scroll.restore.take() else { return };
+            view.scroll.settling_restore = true;
+            for (side, anchor) in SIDES.into_iter().zip(anchors) {
+                let Some(anchor) = anchor else { continue };
+                view.editor(side).update(cx, |state, cx| {
+                    let Some(height) = state.line_height() else { return };
+                    if state.display_map().is_buffer_line_hidden(anchor.row)
+                        && let Ok(line) = u32::try_from(anchor.row)
+                    {
+                        state.unfold_at(Position::new(line, 0), cx);
+                    }
+                    let display = state.display_map().buffer_line_to_display_row(anchor.row);
+                    anchor.apply(display, height, state, cx);
+                });
+            }
+            cx.on_next_frame(window, |view, _, cx| {
+                if view.scroll.settling_restore {
+                    view.scroll.settling_restore = false;
+                    view.scroll.offsets =
+                        SIDES.map(|side| view.editor(side).read(cx).scroll_y_f64());
+                    view.scroll.layouts =
+                        SIDES.map(|side| Viewport::new(view.editor(side).read(cx)));
+                }
+            });
+        });
+    }
+
     fn observe_scroll(&mut self, side: DiffSide, cx: &mut Context<Self>) {
         let i = side_index(side);
         let state = self.editor(side).read(cx);
         let geometry = Viewport::new(state);
         let y = state.scroll_y_f64();
+        if self.scroll.restore.is_some() || self.scroll.settling_restore {
+            self.scroll.layouts[i] = geometry;
+            self.scroll.offsets[i] = y;
+            return;
+        }
         let previous = self.scroll.offsets[i];
         let moved = (y - previous).abs() > SCROLL_EPSILON;
         let resized = geometry != self.scroll.layouts[i];
@@ -633,9 +785,11 @@ impl SplitDiff {
 
     pub fn reveal(&mut self, pos: &DiffLinePosition, cx: &mut Context<Self>) {
         let side = pos.side();
-        if pos.path() != &self.path || pos.line() > self.rows[side_index(side)] {
+        if !self.has_position(pos) {
             return;
         }
+        self.scroll.restore = None;
+        self.scroll.settling_restore = false;
         let center = (pos.line() - 1) as f64 + 0.5;
         let mapped = self.document.opposite_row(side, center);
         let targets = SIDES.map(|s| if s == side { center } else { mapped });
@@ -706,6 +860,7 @@ impl Focusable for SplitDiff {
 impl Render for SplitDiff {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.schedule_reveal(window, cx);
+        self.schedule_viewport_restore(window, cx);
         let panel = |side| {
             let pane = &self.panes[side_index(side)];
             div()

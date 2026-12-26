@@ -93,7 +93,16 @@ impl PreparedDiff {
         self.history_cache_bytes
     }
 
+    pub fn file(&self) -> Option<&DiffFile> {
+        self.files.first()
+    }
+
+    pub fn split_source(&self) -> Option<SplitSource> {
+        self.split_source.clone()
+    }
+
     pub fn install(self, view: &mut DiffView) -> Vec<DiffFile> {
+        view.fingerprint = self.fingerprint;
         view.extent = self.extent;
         view.patch = self.patch;
         view.model = self.model;

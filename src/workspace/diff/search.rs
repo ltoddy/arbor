@@ -37,6 +37,14 @@ impl DiffView {
     }
 
     pub fn update_search(&mut self, cx: &mut Context<Self>) {
+        self.search(true, cx);
+    }
+
+    pub fn refresh_search(&mut self, cx: &mut Context<Self>) {
+        self.search(false, cx);
+    }
+
+    fn search(&mut self, reveal_first: bool, cx: &mut Context<Self>) {
         self.reset_search(cx);
         if !self.search_open {
             return;
@@ -81,7 +89,11 @@ impl DiffView {
                 }
                 this.matches = matches;
                 this.match_index = (!this.matches.is_empty()).then_some(0);
-                this.reveal_match(cx);
+                if reveal_first {
+                    this.reveal_match(cx);
+                } else {
+                    this.highlight_split_matches(cx);
+                }
                 cx.notify();
             });
         }));

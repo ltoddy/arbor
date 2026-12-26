@@ -8,7 +8,12 @@ use crate::workspace::diff::DiffView;
 
 impl DiffView {
     pub fn preview_notice(&self, cx: &App) -> Option<Div> {
-        let (zh, en) = if self.split_loading() {
+        let (zh, en) = if self.patch_refresh.as_ref().is_some_and(|refresh| !refresh.is_pending()) {
+            (
+                "无法刷新分栏视图。当前显示的是旧版本，请重试刷新或切换到统一视图。",
+                "Couldn’t refresh the split view. This diff is out of date. Refresh again or switch to unified view.",
+            )
+        } else if self.split_loading() {
             ("正在准备分栏视图", "Preparing split view")
         } else if self.split_failed {
             (
