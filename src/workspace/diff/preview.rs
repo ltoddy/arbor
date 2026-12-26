@@ -30,13 +30,10 @@ impl DiffView {
                     "仅显示部分更改。不能按行或变更块操作。",
                     "Only some changes are shown. Line and block actions are unavailable.",
                 ),
-                DiffExtent::Preview if self.split_entity().is_some() => {
-                    ("不能按行或变更块操作。", "Line and block actions are unavailable.")
+                DiffExtent::Preview if self.split_entity().is_some() => return None,
+                DiffExtent::Preview => {
+                    ("预览仅显示更改附近的行。", "Preview shows only lines near changes.")
                 },
-                DiffExtent::Preview => (
-                    "预览仅显示更改附近的行。不能按行或变更块操作。",
-                    "Preview shows only lines near changes. Line and block actions are unavailable.",
-                ),
             }
         };
         let text = match Language::current() {

@@ -167,7 +167,9 @@ impl DiffBundle {
             full.is_some().hash(&mut hasher);
             hasher.finish()
         });
-        let operation_patch = if extent == DiffExtent::Regular {
+        let operation_patch = if extent == DiffExtent::Regular
+            || (extent == DiffExtent::Preview && source.is_worktree())
+        {
             String::from_utf8(formatted.bytes).unwrap_or_default()
         } else {
             String::new()

@@ -702,8 +702,7 @@ impl DiffView {
     }
 
     fn read_only(&self) -> bool {
-        self.extent != DiffExtent::Regular
-            || self.target.as_ref().is_none_or(|target| target.group.is_none())
+        self.target.as_ref().is_none_or(|target| target.group.is_none())
     }
 
     pub fn split_available(&self) -> bool {
